@@ -73,39 +73,58 @@ void write_hilbert_images(Module& input, Module& output, const fs::path& prefix,
 
 #ifdef PRUNING_WITH_AIDA
 namespace {
-template<class Matrix>
 struct Decomposition {
-    aida::Block_list_t<Matrix> blocks;
+    std::size_t summands = 0;
     std::map<std::string,int> types, signatures;
 };
 
+enum class DecompositionFiles { none, sccsum, block_diagonal };
+
+// Decomposes in place and builds one summand at a time, so no summand keeps a copy of
+// the presentation's grid. sccsum writes <stem>.sccsum; block_diagonal writes AIDA's -d
+// files <stem>_block_diagonal.scc and <stem>_block_diagonal.summands.
 template<class Matrix>
-auto decompose(const graded_linalg::Module<Matrix>& module, const fs::path& path = {}) {
+Decomposition decompose(const graded_linalg::Module<Matrix>& module,
+                        DecompositionFiles files = DecompositionFiles::none, const std::string& stem = {}) {
     using Degree = typename Matrix::degree_type;
+    using Index = graded_linalg::matrix_index_t<Matrix>;
     using AidaMatrix = graded_linalg::GridGradedSparseMatrix<typename Degree::value_type,
-        std::tuple_size<Degree>::value, graded_linalg::matrix_index_t<Matrix>>;
+        std::tuple_size<Degree>::value, Index>;
     using AidaModule = graded_linalg::Module<AidaMatrix>;
-    Decomposition<AidaMatrix> result;
+    using Decomposer = aida::AIDA_functor<Index>;
+    Decomposition result;
     AidaModule working{AidaMatrix(module.presentation())};
     working.minimize(); // AIDA requires a minimal presentation.
+    std::vector<aida::Summand_indices_t<Index>> summands;
     if (working.num_of_gens() != 0) {
         working.sort_compatibly();
-        aida::AIDA_functor<graded_linalg::matrix_index_t<Matrix>> decomposer;
+        Decomposer decomposer;
         decomposer.config.sort = true;
-        decomposer(working,result.blocks);
+        decomposer(working, summands);
     }
+    const AidaMatrix& matrix = working.presentation();
+    result.summands = summands.size();
     std::ofstream file;
-    if (!path.empty()) {
-        file = output_file(path);
-        file << "scc2020sum\n" << result.blocks.size() << '\n';
+    if (files == DecompositionFiles::sccsum) {
+        file = output_file(stem + ".sccsum");
+        file << "scc2020sum\n" << summands.size() << '\n';
+    } else if (files == DecompositionFiles::block_diagonal) {
+        auto matrix_file = output_file(stem + "_block_diagonal.scc");
+        matrix.to_stream(matrix_file);
+        auto summand_file = output_file(stem + "_block_diagonal.summands");
+        summand_file << "aida_summands\n1\n";
+        Decomposer::summands_to_stream(summands, summand_file);
     }
-    for (auto& block : result.blocks) {
-        ++result.types[block.get_type()];
-        if (!path.empty()) {
-            file << '\n' << block.get_type() << '\n';
-            block.to_stream(file);
+    std::vector<Index> row_position(matrix.get_num_rows(), -1);
+    for (const auto& indices : summands) {
+        const std::string type = aida::block_type_name(indices.type);
+        ++result.types[type];
+        auto presentation = Decomposer::summand_matrix(matrix, indices, row_position);
+        if (files == DecompositionFiles::sccsum) {
+            file << '\n' << type << '\n';
+            presentation.to_stream(file);
         }
-        AidaModule summand(static_cast<const AidaMatrix&>(block));
+        AidaModule summand(std::move(presentation));
         summand.minimize();
         // Compare graded Betti signatures, not coefficient matrices or presumed
         // isomorphism classes. Minimal presentations can have different bases.
@@ -124,13 +143,19 @@ auto decompose(const graded_linalg::Module<Matrix>& module, const fs::path& path
 
 } // namespace
 
-void compare_decompositions(const CliModule& input, const CliModule& output, const fs::path& prefix) {
-    const auto before_path=prefix.string()+"_input_decomposition.sccsum";
-    const auto after_path=prefix.string()+"_output_decomposition.sccsum";
+void compare_decompositions(const CliModule& input, const CliModule& output, const fs::path& prefix,
+                            bool block_diagonal) {
+    const auto files = block_diagonal ? DecompositionFiles::block_diagonal : DecompositionFiles::sccsum;
+    const auto before_stem=prefix.string()+"_input_decomposition";
+    const auto after_stem=prefix.string()+"_output_decomposition";
+    auto saved = [&](const std::string& stem) {
+        return block_diagonal ? stem + "_block_diagonal.scc and " + stem + "_block_diagonal.summands"
+                              : stem + ".sccsum";
+    };
     std::cout << "Running AIDA on the input module...\n" << std::flush;
-    auto before=decompose(input,before_path);
+    auto before=decompose(input,files,before_stem);
     std::cout << "Running AIDA on the pruned module...\n" << std::flush;
-    auto after=decompose(output,after_path);
+    auto after=decompose(output,files,after_stem);
     int shared=0;
     for (const auto& entry : before.signatures) {
         auto found=after.signatures.find(entry.first);
@@ -138,7 +163,7 @@ void compare_decompositions(const CliModule& input, const CliModule& output, con
     }
     std::ostringstream summary;
     summary << "AIDA decomposition comparison\n"
-            << "Summands: input=" << before.blocks.size() << ", output=" << after.blocks.size() << '\n'
+            << "Summands: input=" << before.summands << ", output=" << after.summands << '\n'
             << "Type            Input    Output\n";
     for (const std::string type : {"free","cyclic","interval","non-interval"})
         summary << std::left << std::setw(16) << type << std::setw(9) << before.types[type] << after.types[type] << '\n';
@@ -153,7 +178,7 @@ void compare_decompositions(const CliModule& input, const CliModule& output, con
     signatures.insert(after.signatures.begin(),after.signatures.end());
     for (const auto& entry : signatures)
         report << before.signatures[entry.first] << "      " << after.signatures[entry.first] << "       " << entry.first << '\n';
-    std::cout << summary.str() << "Saved decompositions: " << before_path << "\n                      " << after_path
+    std::cout << summary.str() << "Saved decompositions: " << saved(before_stem) << "\n                      " << saved(after_stem)
               << "\nSaved comparison: " << report_path << '\n';
 }
 #endif
@@ -196,11 +221,11 @@ Module compare_pruning(const Module& input, const Epsilon& epsilon, const fs::pa
     std::cout << "Running AIDA on both pruning results...\n" << std::flush;
     const auto old_decomposition = decompose(old_checked);
     const auto new_decomposition = decompose(new_checked);
-    const bool counts_match = old_decomposition.blocks.size() == new_decomposition.blocks.size();
+    const bool counts_match = old_decomposition.summands == new_decomposition.summands;
     const bool types_match = old_decomposition.types == new_decomposition.types;
     const bool signatures_match = old_decomposition.signatures == new_decomposition.signatures;
     if (counts_match && types_match && signatures_match) {
-        report << "AIDA: match; " << old_decomposition.blocks.size() << " indecomposables (";
+        report << "AIDA: match; " << old_decomposition.summands << " indecomposables (";
         const char* separator = "";
         for (const auto& entry : old_decomposition.types) {
             report << separator << entry.second << ' ' << entry.first;
@@ -208,8 +233,8 @@ Module compare_pruning(const Module& input, const Epsilon& epsilon, const fs::pa
         }
         report << "); degree signatures match.\n";
     } else {
-        report << "AIDA: DIFFER; indecomposables matrix=" << old_decomposition.blocks.size()
-               << ", module=" << new_decomposition.blocks.size() << '\n';
+        report << "AIDA: DIFFER; indecomposables matrix=" << old_decomposition.summands
+               << ", module=" << new_decomposition.summands << '\n';
         auto types = old_decomposition.types;
         types.insert(new_decomposition.types.begin(), new_decomposition.types.end());
         for (const auto& entry : types) {

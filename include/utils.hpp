@@ -15,6 +15,7 @@ struct ProgramOptions {
     bool no_output = false;
     bool hilbert = false;
     bool aida = false;
+    std::string aida_output = "sccsum";
     bool old = false;
     bool compare = false;
     bool quick = false;

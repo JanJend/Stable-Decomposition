@@ -29,7 +29,11 @@ ProgramOptions parse_arguments(int argc, char** argv, int parameters) {
         ->expected(parameters)->excludes(scalar)->excludes(percent);
     app.add_option("-o,--output", opts.output_file, "Output SCC path (default: <input>_pru<epsilon>.scc)");
     app.add_flag("--hilbert", opts.hilbert, "Save input/output Hilbert PNGs with shared axes and colour scale");
-    app.add_flag("--aida", opts.aida, "Decompose input/output with AIDA; save decompositions and comparison");
+    auto* aida = app.add_flag("--aida", opts.aida, "Decompose input/output with AIDA; save decompositions and comparison");
+    app.add_option("--aida-output", opts.aida_output,
+                   "Decomposition files of --aida: sccsum (one presentation per summand, default) or block-diagonal "
+                   "(the block-diagonalised presentation and a .summands index, like AIDA's -d)")
+        ->check(CLI::IsMember({"sccsum", "block-diagonal"}))->needs(aida);
     auto* old = app.add_flag("--old", opts.old, "Use the original matrix pruning implementation");
     auto* compare = app.add_flag("--compare", opts.compare, "Compare matrix/module pruning timings and output invariants (including AIDA when built in); save the module result")
         ->excludes(old);

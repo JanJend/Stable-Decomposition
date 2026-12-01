@@ -172,6 +172,7 @@ Add these only when you need them:
 | `--hilbert` | Save input and output Hilbert PNGs with shared axes and colour scale. |
 | `--image-size 1000` | Change the Hilbert sampling grid size; default 500, allowed range 128–2048. |
 | `--aida` | Decompose the input and output and save a comparison report. |
+| `--aida-output block-diagonal` | With `--aida`, save each decomposition as AIDA's `-d` files instead of an `.sccsum`; default `sccsum`. |
 | `--no-output` | Skip the pruned SCC while keeping requested images and reports. |
 | `--profile` | Print operation timings and optimization settings. |
 | `--threads 4` | Enable all compatible parallel work with four total workers; default 1 is serial. |
@@ -192,6 +193,13 @@ This writes `results/pruned.scc` and, in the same directory:
 - `pruned_input_hilbert.png` and `pruned_output_hilbert.png`
 - `pruned_input_decomposition.sccsum` and `pruned_output_decomposition.sccsum`
 - `pruned_decomposition_comparison.txt`
+
+With `--aida-output block-diagonal`, each `.sccsum` is replaced by
+`*_decomposition_block_diagonal.scc`, the minimal presentation with its rows and
+columns permuted into blocks, and `*_decomposition_block_diagonal.summands`,
+which lists the type, rows and columns of each summand as AIDA's `-d` does.
+Both formats come from the same in-place decomposition, which builds one summand
+at a time instead of giving every summand a copy of the input's grid.
 
 AIDA compares summand counts, types, and graded Betti signatures. Matching
 signatures do not prove isomorphism. `--compare` writes a separate

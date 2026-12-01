@@ -36,6 +36,7 @@ was removed or updated.
 | `present_same_submodule` | `Submodule::equals`, including parent relations |
 | containment in a presented parent | `Submodule::contains`, `is_contained_in` |
 | `image(f,A,B,U)` (previously only declared) | `Homomorphism::image(submodule)` |
+| `pruning_adaptive_restriction` | `hom_image_basis_indices`; pullback followed by quotient pushforward |
 | `timed_with_progress` | shared exception-safe implementation in `grlina/general.hpp` |
 
 Submodule containment is `S.contains(T)` in `grlina/module/submodule.hpp`;
@@ -47,6 +48,16 @@ All matrix templates require the graded CRTP contract.
 Old Stable-Decomposition function signatures remain available through
 `pruning.hpp` and link via `stable_pruning`; their mathematical implementations
 are no longer duplicated here.
+
+Adaptive restriction is a compatibility wrapper for the general Hom image-basis
+operation in `grlina/hom_interface.hpp`. It passes the current I/K generator
+lift as pullback and the target relations plus shifted I/K generators as a
+quotient pushforward. The library composes and normalizes whole maps, selecting
+original indices whose composites form an F2 image basis. The public
+`hom_pullback_image_basis_indices` and `hom_pushforward_image_basis_indices`
+wrappers also accept arbitrary compatible homomorphisms. Batched lazy lifting,
+deterministic index order, sparse pivots, and dynamic thread budgets are shared
+library behavior; pruning retains its iteration, profiling, and target choice.
 
 ## Mathematical distinctions and behavioral changes
 

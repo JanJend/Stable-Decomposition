@@ -57,8 +57,8 @@ void benchmark(std::ostream& out, const std::shared_ptr<const sd::Module>& input
     if (dimensions_only) return;
 
     if (!compare) {
-        // The production funnel: one quotient, both composition methods in
-        // sequence, then restrictions along the actual I and K iterates.
+        // One explicit quotient, the configured composition stages in sequence,
+        // then restrictions along the actual I and K iterates.
         // Reuse these bases and families; do not prepare Hom a second time.
         double selection_seconds;
         // Match production's lazy coordinate preparation. Keep the legacy
@@ -86,7 +86,7 @@ void benchmark(std::ostream& out, const std::shared_ptr<const sd::Module>& input
         transported_end = Coefficients(0, end.get_num_rows());
         sd::PruningOptions options;
         options.composition_budget = methods;
-        options.adaptive_restriction = true;
+        options.restrict_maps = true;
         sd::PruningProfile profile;
         auto summary = [&](const char* phase, int passes, std::size_t maximum,
                            std::size_t total, double phase_seconds, double restriction_seconds) {
@@ -118,17 +118,19 @@ void benchmark(std::ostream& out, const std::shared_ptr<const sd::Module>& input
                                const Coefficients& denominator) {
         double setup_seconds;
         auto coordinates = timed(setup_seconds, [&] {
-            return basis.get_num_cols() == 0 || !(methods.nilpotent_reduction || methods.complement_orbit)
+            return basis.get_num_cols() == 0 || !methods.enabled()
                 ? std::unique_ptr<gl::PreparedCompositionCoordinates<sd::Mat>>{}
                 : std::make_unique<gl::PreparedCompositionCoordinates<sd::Mat>>(basis, denominator, source, eta.target()->presentation());
         });
         row((std::string(space) + "_coordinates").c_str(), basis.get_num_cols(), basis.get_num_cols(), setup_seconds);
-        for (const auto& method : {std::string("nilpotent_reduction"), std::string("complement_orbit"), std::string("combined")}) {
-            const bool nilpotent = method != "complement_orbit", orbit = method != "nilpotent_reduction";
-            if ((nilpotent && !methods.nilpotent_reduction) || (orbit && !methods.complement_orbit)) continue;
+        for (const auto& method : {std::string("nilpotent_reduction"), std::string("structured_action"),
+                                   std::string("complement_orbit"), std::string("combined")}) {
             auto options = methods;
-            options.nilpotent_reduction = nilpotent;
-            options.complement_orbit = orbit;
+            const bool combined = method == "combined";
+            options.nilpotent_reduction = methods.nilpotent_reduction && (combined || method == "nilpotent_reduction");
+            options.e0_orbit = methods.e0_orbit && (combined || method == "structured_action");
+            options.e0_broad_orbit = methods.e0_broad_orbit && (combined || method == "complement_orbit");
+            if (!options.enabled()) continue;
             std::array<gl::CompositionGeneratorStats, 2> stats;
             double seconds;
             const auto selected = timed(seconds, [&] {
@@ -143,6 +145,8 @@ void benchmark(std::ostream& out, const std::shared_ptr<const sd::Module>& input
                     << " elementary_certificates=" << stats[side].elementary_certificates
                     << " coordinate_preparations=" << stats[side].coordinate_preparations
                     << " nilpotent_generators=" << stats[side].nilpotent_generators
+                    << " structured_generators=" << stats[side].structured_generators
+                    << " structured_attempts=" << stats[side].structured_attempts
                     << " nilpotent_pair_visits=" << stats[side].pair_visits
                     << " nilpotent_products=" << stats[side].products
                     << " orbit_pair_visits=" << stats[side].orbit_pair_visits
@@ -166,7 +170,7 @@ void benchmark(std::ostream& out, const std::shared_ptr<const sd::Module>& input
         sd::PruningOptions options;
         options.composition_generators = true;
         options.composition_budget = methods;
-        options.adaptive_restriction = true;
+        options.restrict_maps = true;
         sd::PruningProfile profile;
         double pair_seconds;
         const auto pair = timed(pair_seconds, [&] {
@@ -196,13 +200,13 @@ int main(int argc, char** argv) {
         "--percent scales each bounding-box side separately.\n"
         "Sizes count basis vectors or selected module generators over F2.\n"
         "End(X)_0 acts on Q=End(X)_(2 epsilon)/(eta End(X)_0).\n"
-        "Default: both composition methods on Q, followed by actual I/K restriction passes.\n"
+        "Default: nilpotent certificates and structured action on Q; nilpotent products and broad action off; then I/K restriction passes.\n"
         "--dimensions-only stops after dim End_0, dim End_(2 epsilon), and dim Q.\n"
         "--generators-only additionally computes left/right E-generators of Q, then stops before pruning.\n"
         "--time-steps appends reduction seconds to each I/K restriction pass (default: off).\n"
         "B_l and B_r count left/right generators of Q, not dimensions of another quotient.\n"
         "--compare-methods compares individual methods on full Hom and Q instead.\n"
-        "--[no-]nilpotent-reduction and --[no-]complement-orbit-generators select methods.\n"
+        "--[no-]nilpotent-reduction, --[no-]structured-action-generators and --[no-]broad-action-generators select methods.\n"
         "Generator counts are certified but need not be minimum.\n"
         "Method times exclude the separately reported shared coordinate setup.\n"
         "Stage times are incremental; totals include the shared End_0 computation.\n"
@@ -210,10 +214,13 @@ int main(int argc, char** argv) {
     if (argc == 2 && std::string(argv[1]) == "--help") {
         std::cout << usage << "hom_algorithm=" << gl::hom_algorithm_name(sd::PruningOptions{}.hom_algorithm)
                   << " (pruning default)\n"
-                  << "end_size_pipeline=1\n"
-                  << "--composition-orbit-seed-mode sum|random|hybrid (default: hybrid)\n";
+                  << "end_size_pipeline=2\n" // Summary counts include passes with selection disabled.
+                  << "--composition-orbit-seed-mode sum|random|hybrid (default: hybrid)\n"
+                  << "--scaled-seeds (default) | --no-scaled-seeds: dimension-dependent or fixed seed budgets\n";
         for (const auto& option : sd::composition_count_options)
             std::cout << "--" << option.name << " N: " << option.help << '\n';
+        for (const auto& option : sd::composition_switch_options)
+            std::cout << "--[no-]" << option.name << ": " << option.help << '\n';
         return 0;
     }
     // Keep library diagnostics/progress on stderr and benchmark tables on stdout.
@@ -230,10 +237,11 @@ int main(int argc, char** argv) {
             const std::string raw_argument(argv[i]);
             const auto equals = raw_argument.find('=');
             const std::string argument = raw_argument.substr(0, equals);
-            if (argument.rfind("--composition-", 0) == 0) {
+            if (sd::parse_composition_switch(raw_argument, methods)) {
+            } else if (argument.rfind("--composition-", 0) == 0) {
                 const auto value = equals != std::string::npos ? raw_argument.substr(equals + 1) :
                     (++i < argc ? std::string(argv[i]) : throw std::invalid_argument("Missing value for " + argument));
-                if (argument == "--composition-orbit-seed-mode") {
+                if ((argument == "--composition-orbit-seed-mode" || argument == "--broad-action-seed-mode")) {
                     if (value != "sum" && value != "random" && value != "hybrid")
                         throw std::invalid_argument("Orbit seed mode must be sum, random, or hybrid");
                     methods.orbit_seed_mode = value;
@@ -254,7 +262,7 @@ int main(int argc, char** argv) {
             } else if (argument == "--nilpotent-reduction" || argument == "--no-nilpotent-reduction") {
                 methods.nilpotent_reduction = argument == "--nilpotent-reduction";
             } else if (argument == "--complement-orbit-generators" || argument == "--no-complement-orbit-generators") {
-                methods.complement_orbit = argument == "--complement-orbit-generators";
+                methods.e0_broad_orbit = argument == "--complement-orbit-generators";
             } else if (argument == "--memory-limit-mb") {
                 if (++i == argc) throw std::invalid_argument("Missing memory limit");
                 const std::string value(argv[i]);

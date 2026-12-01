@@ -103,7 +103,7 @@ TEST_CASE("CLI stores epsilon with a historical delta spelling") {
     CHECK_FALSE(parse({"pruning", "input.scc"}).epsilon.has_value());
     CHECK(parse({"pruning", "input.scc", "--epsilon-percent", "2"}).epsilon_percent.value() == 2);
     CHECK(parse({"pruning", "--epsilon-vector", "0.1", "0.2", "input.scc"}).epsilon_vector.value()
-          == stable_decomposition::Epsilon{0.1, 0.2});
+          == std::vector<double>{0.1, 0.2});
     CHECK_THROWS(parse({"pruning", "input.scc", "--epsilon-vector", "0.1"}));
     CHECK_THROWS(parse({"pruning", "input.scc", "--epsilon-vector", "0.1", "0.2", "0.3"}));
     CHECK_THROWS(parse({"pruning", "input.scc", "--epsilon-vector", "0.1", "-1"}));
@@ -128,17 +128,32 @@ TEST_CASE("CLI stores epsilon with a historical delta spelling") {
     CHECK_THROWS(parse({"pruning", "input.scc", "--quick"}));
     using graded_linalg::HomAlgorithm;
     const auto defaults = parse({"pruning", "input.scc"}).pruning_options;
-    CHECK(defaults.threads >= 1);
-    if (std::thread::hardware_concurrency() > 1) CHECK(defaults.threads > 1);
+    CHECK(defaults.threads == 1);
     CHECK(parse({"pruning", "input.scc", "--threads", "1"}).pruning_options.threads == 1);
     CHECK(parse({"pruning", "input.scc", "--threads", "3"}).pruning_options.threads == 3);
     CHECK(defaults.hom_algorithm == HomAlgorithm::optimised);
-    CHECK(defaults.projected_preimages);
-    CHECK_FALSE(defaults.full_end_space);
+    CHECK(defaults.proj_solve);
+    CHECK(defaults.i_pre_int);
+    CHECK_FALSE(parse({"lopper", "input.scc", "--no-i-pre-int"}).pruning_options.i_pre_int);
+    CHECK_FALSE(parse({"lopper", "input.scc", "--no-thm32"}).pruning_options.thm32);
+    CHECK_FALSE(parse({"lopper", "input.scc", "--no-proj-solve"}).pruning_options.proj_solve);
+    CHECK_FALSE(parse({"lopper", "input.scc", "--no-q-direct"}).pruning_options.q_direct);
+    CHECK_FALSE(parse({"lopper", "input.scc", "--no-restrict"}).pruning_options.restrict_maps);
+    CHECK_FALSE(parse({"lopper", "input.scc", "--no-nilpotent"}).pruning_options.composition_budget.nilpotent);
+    CHECK_FALSE(parse({"lopper", "input.scc", "--no-e0-orbit"}).pruning_options.composition_budget.e0_orbit);
+    CHECK(parse({"lopper", "input.scc", "--i-fast"}).pruning_options.i_fast);
+    CHECK(parse({"lopper", "input.scc", "--parallelise", "4"}).pruning_options.threads == 4);
+    CHECK(parse({"lopper", "input.scc", "--parallelise", "4", "--no-parallelise"}).pruning_options.threads == 1);
+    CHECK(parse({"lopper", "input.scc", "--no-parallelise", "--parallelise", "4"}).pruning_options.threads == 4);
+    CHECK(defaults.thm32);
     CHECK(defaults.composition_generators);
     CHECK(defaults.composition_budget.nilpotent_reduction);
-    CHECK(defaults.composition_budget.complement_orbit);
-    CHECK(defaults.composition_budget.orbit_rounds == 12);
+    CHECK_FALSE(defaults.composition_budget.e0_broad_orbit);
+    CHECK(defaults.composition_budget.certificates_enabled());
+    CHECK_FALSE(defaults.composition_budget.lowering_enabled());
+    CHECK(defaults.composition_budget.seeds_enabled());
+    CHECK_FALSE(defaults.composition_budget.orbit_enabled());
+    CHECK(defaults.composition_budget.orbit_rounds == 0);
     CHECK(defaults.composition_budget.orbit_seed_mode == "hybrid");
     const auto tuned = parse({"pruning", "input.scc", "--composition-orbit-rounds", "6",
         "--composition-orbit-seed-mode=random", "--composition-orbit-min-gain", "10",
@@ -151,48 +166,106 @@ TEST_CASE("CLI stores epsilon with a historical delta spelling") {
     CHECK(tuned.composition_budget.orbit_min_gain == 10);
     CHECK(tuned.composition_budget.orbit_patience == 2);
     CHECK(tuned.composition_budget.orbit_random_seed == 42);
-    CHECK(tuned.composition_budget.max_seeds == 32);
-    CHECK(tuned.composition_budget.nilpotent_rounds == 16);
-    CHECK(tuned.composition_budget.max_certificate_visits == 128);
+    CHECK(tuned.composition_budget.e0_orbit_trials == 32);
+    CHECK(tuned.composition_budget.nilpotent_sample_rounds == 16);
+    CHECK(tuned.composition_budget.nilpotent_visits == 128);
     CHECK(parse({"pruning", "input.scc", "--composition-certificate-visits=0"})
-              .pruning_options.composition_budget.max_certificate_visits == 0);
+              .pruning_options.composition_budget.nilpotent_visits == 0);
     CHECK(tuned.composition_budget.nilpotent_reduction);
-    CHECK(tuned.composition_budget.complement_orbit);
+    CHECK(tuned.composition_budget.e0_broad_orbit);
     for (const auto* value : {"-1", "1.5", "18446744073709551616", "abc"})
         CHECK_THROWS(parse({"pruning", "input.scc", "--composition-orbit-rounds", value}));
     CHECK_THROWS(parse({"pruning", "input.scc", "--composition-orbit-seed-mode=invalid"}));
     const auto nilpotent_only = parse({"pruning", "input.scc", "--no-complement-orbit-generators"}).pruning_options;
     CHECK(nilpotent_only.composition_budget.nilpotent_reduction);
-    CHECK_FALSE(nilpotent_only.composition_budget.complement_orbit);
-    const auto orbit_only = parse({"pruning", "input.scc", "--no-nilpotent-reduction"}).pruning_options;
+    CHECK_FALSE(nilpotent_only.composition_budget.e0_broad_orbit);
+    const auto orbit_only = parse({"pruning", "input.scc", "--no-nilpotent-reduction",
+                                  "--composition-orbit-rounds", "12"}).pruning_options;
     CHECK_FALSE(orbit_only.composition_budget.nilpotent_reduction);
-    CHECK(orbit_only.composition_budget.complement_orbit);
+    CHECK(orbit_only.composition_budget.e0_broad_orbit);
+    CHECK_FALSE(parse({"pruning", "input.scc", "--composition-orbit-rounds", "12",
+                       "--no-complement-orbit-generators"}).pruning_options.composition_budget.orbit_enabled());
+    CHECK(parse({"pruning", "input.scc", "--no-complement-orbit-generators",
+                 "--composition-orbit-rounds", "12"}).pruning_options.composition_budget.orbit_enabled());
+    CHECK_FALSE(parse({"pruning", "input.scc", "--complement-orbit-generators",
+                       "--composition-orbit-rounds", "0"}).pruning_options.composition_budget.orbit_enabled());
+    CHECK_FALSE(parse({"pruning", "input.scc", "--composition-nilpotent-rounds", "8",
+                       "--no-composition-lowering"}).pruning_options.composition_budget.lowering_enabled());
+    CHECK(parse({"pruning", "input.scc", "--no-composition-lowering",
+                 "--composition-nilpotent-rounds", "8"}).pruning_options.composition_budget.lowering_enabled());
+    CHECK_FALSE(parse({"pruning", "input.scc", "--composition-lowering"})
+                .pruning_options.composition_budget.lowering_enabled());
+    CHECK_FALSE(parse({"pruning", "input.scc", "--no-composition-certificates", "--no-composition-seeds"})
+                .pruning_options.composition_enabled());
+    const auto actions_without_nilpotent = parse({"pruning", "input.scc", "--no-nilpotent-reduction"}).pruning_options;
+    CHECK(actions_without_nilpotent.composition_enabled());
+    CHECK(actions_without_nilpotent.composition_budget.seeds_enabled());
+    CHECK_FALSE(actions_without_nilpotent.composition_budget.nilpotent_enabled());
     CHECK_FALSE(parse({"pruning", "input.scc", "--no-nilpotent-reduction",
-                       "--no-complement-orbit-generators"}).pruning_options.composition_enabled());
-    CHECK(defaults.amortize_reductions);
-    CHECK(defaults.adaptive_restriction);
-    CHECK(defaults.reuse_target_reductions);
-    CHECK(defaults.single_solve_quotient);
-    CHECK_FALSE(defaults.update_i_target);
-    CHECK(parse({"pruning", "input.scc", "--update-i-target"}).pruning_options.update_i_target);
-    CHECK_FALSE(parse({"pruning", "input.scc", "--no-update-i-target"}).pruning_options.update_i_target);
+                       "--no-structured-action-generators", "--no-broad-action-generators"}).pruning_options.composition_enabled());
+    CHECK_FALSE(parse({"pruning", "input.scc", "--no-nilpotent-certificates"})
+                .pruning_options.composition_budget.certificates_enabled());
+    CHECK(parse({"pruning", "input.scc", "--composition-nilpotent-rounds", "8", "--nilpotent-products"})
+                .pruning_options.composition_budget.lowering_enabled());
+    CHECK_FALSE(parse({"pruning", "input.scc", "--composition-orbit-rounds", "12", "--no-broad-action-generators"})
+                .pruning_options.composition_budget.orbit_enabled());
+    CHECK_FALSE(parse({"pruning", "input.scc", "--no-structured-action-generators"})
+                .pruning_options.composition_budget.seeds_enabled());
+    const auto named_counts = parse({"pruning", "input.scc", "--nilpotent-product-rounds", "8",
+        "--broad-action-rounds", "12", "--structured-action-trials", "7",
+        "--structured-action-seed-terms", "65", "--composition-pair-visits", "64",
+        "--composition-product-terms", "63", "--broad-action-seed-mode", "random"}).pruning_options.composition_budget;
+    CHECK(named_counts.nilpotent_sample_rounds == 8);
+    CHECK(named_counts.orbit_rounds == 12);
+    CHECK(named_counts.e0_orbit_trials == 7);
+    CHECK(named_counts.e0_orbit_seed_terms == 65);
+    CHECK(named_counts.max_pair_visits == 64);
+    CHECK(named_counts.max_product_terms == 63);
+    CHECK_THROWS(parse({"pruning", "input.scc", "--composition-products", "64"}));
+    CHECK_THROWS(parse({"pruning", "input.scc", "--structured-action-seed-basis", "64"}));
+    for (const auto* flag : {"--structured-action-trials", "--structured-action-seed-terms",
+                             "--composition-pair-visits", "--composition-product-terms"}) {
+        CHECK_FALSE(parse({"pruning", "input.scc", flag, "0"}).pruning_options.composition_budget.seeds_enabled());
+        for (const auto* invalid : {"-1", "1.5", "18446744073709551616"})
+            CHECK_THROWS(parse({"pruning", "input.scc", flag, invalid}));
+    }
+    CHECK(named_counts.orbit_seed_mode == "random");
+    CHECK(defaults.k_batch);
+    CHECK(defaults.restrict_maps);
+    CHECK(defaults.i_target_reuse);
+    CHECK(defaults.q_direct);
+    CHECK_FALSE(defaults.i_fast);
+    CHECK(parse({"pruning", "input.scc", "--update-i-target"}).pruning_options.i_fast);
+    const auto serial = parse({"pruning", "input.scc", "--threads", "1"}).pruning_options;
+    CHECK_FALSE(serial.parallel_i_enabled());
+    CHECK_FALSE(serial.parallel_k_enabled());
+    const auto parallel = parse({"pruning", "input.scc", "--threads", "4"}).pruning_options;
+    CHECK(parallel.parallel_i_enabled());
+    CHECK(parallel.parallel_k_enabled());
+    const auto fast_parallel = parse({"pruning", "input.scc", "--threads", "4", "--update-i-target"}).pruning_options;
+    CHECK(fast_parallel.i_fast);
+    CHECK_FALSE(fast_parallel.parallel_i_enabled());
+    CHECK(fast_parallel.parallel_k_enabled());
+    CHECK_THROWS(parse({"pruning", "input.scc", "--parallel-i"}));
+    CHECK_THROWS(parse({"pruning", "input.scc", "--no-parallel-k"}));
+    CHECK_FALSE(parse({"pruning", "input.scc", "--no-update-i-target"}).pruning_options.i_fast);
     CHECK(parse({"pruning", "input.scc", "--no-update-i-target", "--all-optimizations"})
-              .pruning_options.update_i_target);
+              .pruning_options.i_fast);
     CHECK_THROWS(parse({"pruning", "input.scc", "--old", "--update-i-target"}));
     CHECK_THROWS(parse({"pruning", "input.scc", "--compare", "--update-i-target"}));
-    CHECK(parse({"pruning", "input.scc", "--single-solve-quotient"}).pruning_options.single_solve_quotient);
+    CHECK(parse({"pruning", "input.scc", "--single-solve-quotient"}).pruning_options.q_direct);
     CHECK(parse({"pruning", "input.scc", "--no-single-solve-quotient", "--all-optimizations"})
-              .pruning_options.single_solve_quotient);
+              .pruning_options.q_direct);
     const auto disabled = parse({"pruning", "input.scc", "--no-projected-preimages",
         "--no-composition-generators", "--no-amortize-reductions", "--no-adaptive-restriction",
         "--no-reuse-target-reductions", "--no-single-solve-quotient"}).pruning_options;
-    CHECK_FALSE(disabled.projected_preimages);
-    CHECK_FALSE(disabled.full_end_space);
+    CHECK_FALSE(disabled.proj_solve);
+    CHECK(disabled.thm32);
     CHECK_FALSE(disabled.composition_generators);
-    CHECK_FALSE(disabled.amortize_reductions);
-    CHECK_FALSE(disabled.adaptive_restriction);
-    CHECK_FALSE(disabled.reuse_target_reductions);
-    CHECK_FALSE(disabled.single_solve_quotient);
+    CHECK_FALSE(disabled.k_batch);
+    CHECK_FALSE(disabled.restrict_maps);
+    CHECK_FALSE(disabled.i_target_reuse);
+    CHECK_FALSE(disabled.q_direct);
     CHECK(disabled.hom_algorithm == HomAlgorithm::optimised);
     for (const auto* removed : {"--dense-kernel-pivots", "--no-dense-kernel-pivots", "--fuse-i-preimage", "--no-fuse-i-preimage", "--defer-k-image-minimization",
                               "--no-defer-k-image-minimization", "--throttle-progress", "--no-throttle-progress"})
@@ -203,10 +276,26 @@ TEST_CASE("CLI stores epsilon with a historical delta spelling") {
         CHECK(parse({"pruning", "input.scc", "--all-optimizations", "--hom-algorithm", name})
                   .pruning_options.hom_algorithm == algorithm);
     }
-    CHECK(parse({"pruning", "input.scc", "--full-end-space"}).pruning_options.full_end_space);
-    CHECK_FALSE(parse({"pruning", "input.scc", "--full-end-space", "--all-optimizations"}).pruning_options.full_end_space);
+    CHECK_FALSE(parse({"lopper", "input.scc", "--full-end-space"}).pruning_options.thm32);
+    CHECK(parse({"lopper", "input.scc", "--full-end-space", "--all-optimizations"}).pruning_options.thm32);
     CHECK_THROWS(parse({"pruning", "input.scc", "--hom-algorithm", "unknown"}));
     CHECK_THROWS(parse({"pruning", "input.scc", "--hom-algorithm"}));
+}
+
+TEST_CASE("CLI epsilon handling follows the configured parameter count") {
+    std::vector<std::string> args{"pruning", "input.scc", "--epsilon-vector", "0.1", "0.2", "0.3"};
+    std::vector<char*> argv;
+    for (auto& arg : args) argv.push_back(arg.data());
+    CHECK(parse_arguments(static_cast<int>(argv.size()), argv.data(), 3).epsilon_vector.value()
+          == std::vector<double>{0.1, 0.2, 0.3});
+    CHECK_THROWS(parse_arguments(static_cast<int>(argv.size()), argv.data(), 4));
+    CHECK(generate_output_path("dir/input.scc", std::array<double, 3>{0.25, 0.5, 0.75})
+          == "dir/input_pru0.2500_0.5000_0.7500.scc");
+    using Coordinates = graded_linalg::CoordGradedSparseMatrix<double, 3, int>;
+    using Grid = graded_linalg::GridGradedSparseMatrix<double, 3, int>;
+    Coordinates matrix(1, 1, {{0}}, {{2,20,30}}, {{-3,0,0}});
+    CHECK(stable_decomposition::epsilon_from_percent(matrix, 2) == std::array<double, 3>{0.1, 0.4, 0.6});
+    CHECK(stable_decomposition::epsilon_from_percent(Grid(matrix), 2) == std::array<double, 3>{0.1, 0.4, 0.6});
 }
 
 TEST_CASE("pruning profiles count actual passes and operations without changing results") {

@@ -1,0 +1,1339 @@
+\documentclass[10pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage[margin=21mm]{geometry}
+\usepackage{microtype,amsmath,amssymb,amsthm,xcolor,listings,array,tabularx,longtable}
+\usepackage[hidelinks]{hyperref}
+\definecolor{ink}{HTML}{18354B}
+\definecolor{codebg}{HTML}{F2F4F6}
+\DisableLigatures{encoding=*,family=tt*}
+\hypersetup{pdftitle={lopper: optimization steps},pdfauthor={lopper}}
+\pagestyle{plain}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt}
+\makeatletter
+\def\@listi{\leftmargin=13pt\itemsep=3pt\topsep=3pt\parsep=0pt}
+\makeatother
+\lstset{basicstyle=\ttfamily\small,backgroundcolor=\color{codebg},
+  columns=fullflexible,keepspaces=true,breaklines=true,
+  frame=single,rulecolor=\color{codebg},framesep=5pt,
+  aboveskip=5pt,belowskip=7pt,showstringspaces=false}
+\newcommand{\code}[1]{{\small\nolinkurl{#1}}}
+\newcommand{\cmd}[1]{{\ttfamily\small\detokenize{#1}}}
+\newcommand{\hdr}[1]{{\small\nolinkurl{#1}}}
+\newcommand{\descriptive}[1]{\par{\large\bfseries\color{ink}#1}\par\smallskip}
+\newcommand{\functions}{\par\textbf{Functions and declaring headers}\par}
+\newcommand{\decl}[2]{\item \code{#1}\\\hdr{#2}}
+\newcommand{\sd}{\code{stable_decomposition}}
+\newcommand{\gl}{\code{graded_linalg}}
+
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}{Lemma}[section]
+\newtheorem{proposition}{Proposition}[section]
+\def\lemmaautorefname{Lemma}
+\def\theoremautorefname{Theorem}
+\def\propositionautorefname{Proposition}
+\providecommand{\cref}[1]{\autoref{#1}}
+\newcommand{\End}{\operatorname{End}}
+\newcommand{\Hom}{\operatorname{Hom}_0}
+\newcommand{\Span}{\operatorname{Span}}
+\newcommand{\sh}{\operatorname{sh}}
+\newcommand{\eps}{\varepsilon}
+\newcommand{\K}{\mathbb K}
+\newcommand{\B}{\mathcal B}
+\newcommand{\sse}{\subseteq}
+\newcommand{\coloneqq}{\mathrel{:=}}
+\newcommand{\im}{\operatorname{im}}
+\newcommand{\F}{\mathbb F_2}
+\newcommand{\Id}{\operatorname{Id}}
+\setcounter{tocdepth}{1}
+
+
+\emergencystretch=3em
+\def\UrlBreaks{\do\/\do\_\do\-\do\:\do\.}
+\Urlmuskip=0mu plus 2mu
+\begin{document}
+{\LARGE\bfseries\color{ink} lopper: optimization steps}\par
+{\large Commands, algorithms, defaults, costs, and correctness}\par
+Current implementation checked: 30 November 2026. This is the single current
+explanation. Superseded explanations and timing reports are archived; their
+measurements retain their original executable, switches and budgets.
+
+Write $\delta=2\varepsilon$, $E=\End_0(X)$, $H=\Hom(X,X(\delta))$,
+$W=\eta E$, and $Q=H/W$. The left and right generating families used in the
+I and K loops may differ. Coefficient arithmetic in the implementation is over $\F$.
+An enabled flag does not activate a search with zero work budget.
+
+\input{composition_current_defaults.tex}
+
+\textbf{The benchmark varies exactly nine switches.} Starting from Base,
+add Thm32, QDirect, ProjSolve, IPreInt, Nilpotent, E0Orbit, Restrict and IFast
+using one worker. The separate Parallelise row compares with Restrict,
+with IFast off, using the requested worker count. This measures fixed-target
+I grouping as well as K grouping. Thus there are ten configurations, including
+Base. Every other optimization has an explicit fixed setting: ordinary production
+settings, KRestrictAuto, compact columns, and zero NilpotentSample/E0BroadOrbit rounds.
+Only the nine named switches are timed as experimental changes. A phase that
+has no applicable work can have no effective gain. In particular QDirect
+requires Thm32 and A-1/2.
+
+Run the targeted experiment with \cmd{python3 experiments/benchmark_optimization_case.py};
+use \path{--lopper}, \path{--dataset}, \path{--percentage}, \path{--threads},
+and \path{--output-dir} to select its inputs. The multi-input experiment is
+\path{experiments/benchmark_optimizations.py}. Both record executable/input hashes,
+explicit switches, process limits, failures and resumable observations under a new
+\path{lopper-named-steps-v1} protocol. Previous timing rows are never relabeled.
+Internal pruning time excludes loading and file output; process deadlines include them.
+Positive runtime cuts in the targeted report mean $100(1-t/t_{\rm reference})$.
+The multi-input speedup tables use $100(t_{\rm reference}/t-1)$ instead.
+No large-instance performance claim is made by the small regression smoke run.
+
+\tableofcontents
+\clearpage\section{Thm32}\label{sec:quot}
+\textbf{Default and controls.} On. \path{--[no-]thm32}; the old \path{--full-end-space} means Thm32 off.
+
+
+Use $Q=H/(\eta E)$ instead of a basis of all of $H$. This is the reduction
+from the manuscript's Theorem 3.2. Maps in $\eta E$ impose no new conditions
+on the End-invariant submodules maintained by pruning. Quotient representatives
+therefore suffice, as proved in Appendix~\ref{app:morphism-families}.
+With Thm32 off the family spans full shifted Hom, and its denominator is zero.
+
+With QDirect off, compute $E$ and $H$ separately, normalize lifted maps modulo
+target relations at admissible grades, and remove $\eta E$ by linear reduction.
+The cost is these Hom computations and reduction; the benefit is fewer later
+maps. A zero quotient can bypass the iteration work. Thm32 and QDirect are
+separate switches: the former changes the family used, the latter its construction.
+
+
+\textbf{Implementation.}\par
+\path{include/module_pruning.hpp}:\par
+\code{prepare_pruning_pair};\par
+\path{../Persistence-Algebra/include/grlina/hom_interface.hpp}:\par
+\code{End_d_0_coefficients}.
+
+\clearpage\section{QDirect}\label{sec:direct-q}
+\textbf{Default and controls.} On; effective with Thm32 and A-1/2. \path{--[no-]q-direct}.
+
+
+Compute the shifted A-1/2 solution space once and identify the canonical shift
+image inside it. In original generator degrees, a $Q_{ji}$ entry is forbidden
+before shifting when $\deg(g_j)\not\leq\deg(g_i)$. The shifted admissibility
+test is different: $\deg(g_j)-\delta\leq\deg(g_i)$.
+
+The implementation retains complete presentation pairs $(Q,P)$ satisfying
+$QM=M[\delta]P$, including pure-$P$ syzygies. Project them to entries forbidden
+at the unshifted grades in \emph{both} $Q$ and $P$. Append the corresponding
+obstructions of zero-map pairs $(M[\delta]h,hM)$, with zero normalized Hom
+payload. Reduce the obstruction columns while carrying normalized $Q$ payloads.
+Payloads over zero obstruction columns span $W$; reduce $H$ modulo that span.
+Tracking only a chosen $Q$ representative would omit the freedom to change
+lifts, and does not describe this algorithm completely.
+
+This returns the same quotient as the two-solve construction. It avoids a
+separate $E$ solve when no composition stage needs it. Nilpotent and E0Orbit
+still need the separate action basis $E$, and its preparation is charged to
+pruning time. A/B solvers use the two-solve fallback. Full pair storage and
+elimination have costs, so the single solve is not an unconditional speedup.
+
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/hom_algorithms.hpp}:\par
+\code{hom_shift_quotient_coefficients};\par
+\path{include/pruning_generators.hpp}:\par
+\code{pruning_composition_coefficients}.
+
+\clearpage\section{ProjSolve}\label{sec:proj}
+\textbf{Default and controls.} On; specialized projected path for bigraded coordinate kernels. \path{--[no-]proj-solve}.
+
+
+Preimages are projections of kernels of $[F\ S\ M]$. Only the coordinates
+of the domain of $F$ are needed. Initialize the helper matrix to that coordinate
+projection, instead of the full identity, and carry the same column operations.
+The invariant is $\pi A$ when $A$ is the full operation history. This returns
+$\pi(\ker[F\ S\ M])$ without constructing discarded witness coordinates.
+The projected path is used by IPreInt, the separate ambient I preimage, and the
+K preimage under $\eta$. Other dimensions retain the exact general-kernel fallback.
+
+The gain is smaller transformation storage and less helper arithmetic, not
+removal of necessary operations on the main matrix. The costs still depend on
+fill-in and kernel size. ITargetReuse reduces a different cost and combines
+with either setting. See Appendix~\ref{sec:projected-proof} for the proof.
+
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/graded_linear_system.hpp}:\par
+\code{inverse_image_generators}, \code{bigraded_reduce_pair}.
+
+\clearpage\section{IPreInt}\label{sec:fused-i}
+\textbf{Default and controls.} On; now independently measurable. \path{--[no-]i-pre-int}.
+
+
+If $G:P\to X$ generates the current I and $J$ is the current shifted target,
+compute
+\[
+ I_{\rm next}=G\bigl((fG)^{-1}(J)\bigr)=I\cap f^{-1}(J).
+\]
+This works on the free generator domain $P$, without computing a presentation
+of I. $G$ need not be injective or minimally generated. It avoids a separate
+ambient preimage and intersection kernel; the free domain often becomes smaller
+as I shrinks. Matrix multiplication and redundant free generators still cost time.
+
+With IPreInt \emph{off}, form $f^{-1}(J)$ in the ambient module X, minimize
+that submodule's generators, then intersect it with the current I. The same
+I cleanup policy follows either path. Both paths use ProjSolve and ITargetReuse
+when enabled; IFast controls when J changes, independently of this identity.
+Parallel groups can use either path. Equality of the two constructions is a
+preimage identity, proved in Appendix~\ref{sec:fused-proof}. The off path's
+separate intersection is included in the I-intersection profile timer.
+
+
+\textbf{Implementation.}\par
+\path{include/module_pruning.hpp}:\par
+\code{compute_pruning_i::apply_constraint}.
+
+\clearpage\section{Nilpotent}\label{sec:comp}\label{sec:nilpotent}
+\textbf{Default and controls.} On; 262144 candidate visits per side. \path{--[no-]nilpotent}; \path{--nilpotent-visits}. The composition and nilpotent group gates also apply.
+
+
+Let N be the ideal of endomorphisms admitting strictly birth-degree-lowering
+lifts. On a minimal cover, degree-compatible lifts with no equal-degree entries
+lie in N. Strict degree descent makes this ideal nilpotent. Nakayama permits
+omitting directions certified in $NQ$ (left) or $QN$ (right).
+
+For a lift F supported in row i, seek $\alpha_i<\alpha_k$ and
+$\alpha_k\leq\alpha_j+\delta$ for every nonzero $F_{ij}$. Move its row to k
+to obtain H and check $T=E_{ik}$ is a module endomorphism. If H is a valid
+shifted map in the supplied invariant Hom space, then $TH=F$ certifies its
+class in $NQ$. On the right use a single nonzero \emph{column}, with $HT=F$.
+H is a shifted map; it is not required to have degree zero.
+
+The search indexes patterns of actual supplied maps and valid elementary
+factors. It first tries known factors, then at most 128 additional speculative
+candidate visits per side within the global visit cap. Relation and membership
+checks certify new factors. A successful direction is inserted directly in
+quotient coordinates; no matrix product is needed. The 65536 symbolic-term
+cap also bounds eligible certificates. The code does not perform a separate
+constrained Hom solve for a complete basis of N, nor claim to find all of NQ.
+Stopping early only leaves extra original generators in the output.
+
+For the left search maintain $U\subseteq NQ+EG$, where G is the retained
+ordinary trial family. Return G together with original basis vectors at nonpivot
+coordinates of U. They span Q modulo NQ, hence generate Q by nilpotent lifting.
+The right argument uses $U\subseteq QN+GE$. Certificate checking and preparation
+can outweigh the saved later maps; incomplete certificates preserve generation.
+
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/hom_generators.hpp}:\par
+\code{budgeted_composition_generators}, the elementary-factor certificate stage.
+
+\clearpage\section{E0Orbit}\label{sec:structured-seeds}
+\textbf{Default and controls.} On. \path{--[no-]e0-orbit}; base limits \path{--e0-orbit-trials} 128, \path{--e0-orbit-seed-terms} 256, \path{--composition-pair-visits} 524288, \path{--composition-product-terms} 65536.
+
+
+Prepare an action basis $\mathcal C$ of E alongside the quotient basis
+$\mathcal B$. Visit basis maps in stable increasing entry-count order and
+greedily form small sums $g=\sum_{j\in T}q_j$ whose summands have disjoint
+nonzero row sets and disjoint nonzero column sets. Bound the total input
+nonzeros. Visit supported E actions in the original E-basis order, within the
+remaining pair and product-term budgets, on the left for I or right for K.
+Normalize products modulo target relations and W, and insert their quotient
+coordinates into the current echelon space U. The known coordinates of g
+itself supply the identity action without multiplication.
+
+If the trial adds $t\geq2$ independent directions, keep g: one new generator
+replaces t complement maps. Otherwise undo the trial's added pivots and discard
+it. Disjoint supports make useful actions plausible; exact product and rank
+checks decide. Previously tried summands need not be retried. Return the retained
+sums and remaining original nonpivot basis vectors. Ordinary actions certify
+$U\subseteq EG$ when Nilpotent is off, and need no Nakayama argument by themselves.
+With Nilpotent on, use the combined invariant from its section.
+
+This stage is independent of the nilpotent group. It has no separate summand-count
+or completed-product cap; input entries and pair visits bound those quantities.
+BudgetScale adjusts the base counts. NilpotentSample, if explicitly enabled,
+may consume half the shared pair allowance before E0Orbit; certificates use
+an independent visit budget. Product construction, normalization and coordinate
+preparation are charged. No compression or runtime improvement is guaranteed.
+
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/hom_generators.hpp}:\par
+the small disjoint-support ordinary-action stage of \code{budgeted_composition_generators}.
+
+\clearpage\section{Restrict}\label{sec:adaptive}
+\textbf{Default and controls.} On for I and initially for K. \path{--[no-]restrict}; \cmd{--k-selection never} keeps I selection and disables K selection.
+
+
+At an I-pass start $U=I_{\rm start}$, restrict the selected maps by multiplying
+from the right by its generator matrix, and normalize values modulo target
+relations and $J=\eta U$. Keep indices of a basis of these coefficient vectors.
+Zero or dependent restrictions impose no additional fixed-target constraints.
+At a K-pass start restrict the right family to V=K modulo $\eta V$ and target
+relations. Keep a basis while retaining the summand $\eta V$ in
+$L=\eta V+\sum_f f(V)$, then compute $\eta^{-1}(L)$. In particular V=0 still
+requires the preimage: it gives $\ker\eta$.
+
+Normalization only uses relations available at each source-generator grade.
+I and K restrictions are recomputed at pass starts; this selects a basis of
+the restricted candidate family, not a basis of every map in the codomain Hom.
+The global generation and invariance hypotheses justify the candidate families;
+Appendix~\ref{sec:adaptive-restriction} proves the restriction statements.
+With IFast, selection still uses the pass-start I and J and is reconsidered
+next pass; the unchanged final pass certifies the full stable condition.
+
+The actual default is \emph{both loops}, with KRestrictAuto allowed to stop
+subsequent K selection. It is neither I-only nor K-only. Selection adds matrix
+products and elimination; it saves later per-map work only if enough maps vanish
+or become dependent. RestrictBatch bounds temporary storage. Profiles report
+the family actually visited, including complete-family passes after K cutoff.
+
+
+\textbf{Implementation.}\par
+\path{include/module_pruning.hpp}:\par
+both pass-start selectors;\par
+\path{include/pruning_generators.hpp}:\par
+\code{pruning_adaptive_restriction};\par
+\path{../Persistence-Algebra/include/grlina/hom_interface.hpp}:\par
+\code{hom_image_basis_indices}.
+
+\clearpage\section{IFast}\label{sec:fast-i}
+\textbf{Default and controls.} Off. \path{--[no-]i-fast}.
+
+
+The standard I loop fixes $J=\eta(I_{\rm start})$ for a whole pass. IFast
+refreshes J before the next map whenever I's embedded generating matrix has
+changed. An unchanged representation reuses the old image and prepared target;
+a changed representation conservatively rebuilds them. This can strengthen
+later constraints and reduce passes, at the cost of more image and preparation
+work. IPreInt does not change this target rule. K's update rule is unchanged.
+
+For any stable S contained in current I, $f(S)\subseteq\eta(S)\subseteq\eta(I)$,
+so every accelerated update retains S. Updates decrease I. An unchanged full
+pass satisfies all selected constraints with $J=\eta(I)$; restriction and
+generation then certify stability. Thus the same greatest stable submodule is
+retained. Convergence uses submodule containment, not equality of generating lists.
+
+IFast makes inner I constraints sequential because they use the preceding I.
+Compatible K groups, concurrent I/K phases and preparation may still run with
+the requested worker budget. No code silently changes the requested target rule.
+The benchmark measures IFast serially against Restrict, separately from Parallelise.
+
+
+\textbf{Implementation.}\par
+\path{include/module_pruning.hpp}:\par
+\code{compute_pruning_i};\par
+\path{include/pruning_generators.hpp}:\par
+\code{pruning_same_generators}.
+
+\clearpage\section{Parallelise}\label{sec:parallel-i}\label{sec:parallel-k}\label{sec:workers}
+\textbf{Default and controls.} One worker: effectively off. \cmd{--parallelise N} (alias \cmd{--threads N}); \path{--no-parallelise} selects one worker. Counts must be positive; later worker controls win.
+
+
+With standard I, every fixed-target constraint
+$I_{\rm start}\cap f^{-1}(J)$ depends only on the same pass-start I and fixed J.
+Different worker groups can compute intersections of their assigned constraints
+independently; intersecting the group results gives the serial pass result.
+Workers may apply IPreInt sequentially to a shrinking local copy to save work.
+K's source remains fixed throughout a pass, so workers independently accumulate
+$\eta K+\sum_{f\text{ in group}} f(K)$. Summing their results, followed by the
+single preimage under $\eta$, gives the same K update. Duplicate $\eta K$
+summands do not change the sum. I/K phases themselves can also run concurrently.
+
+These are the independent computations behind the manuscript's parallelisation
+paragraph. IFast invalidates inner-I independence, so inner I groups are then
+sequential. It does not prevent K grouping or I/K phase overlap.
+
+One shared budget bounds computational workers. Parallelism also applies to
+compatible Hom/quotient preparation, left/right composition searches, relation
+reducers, restriction batches and supported products. Finished I or K phases
+donate workers for later sibling batches. In-flight batches retain their assigned
+count. Greedy choices and pivot insertion keep a deterministic order; time-based
+budget cutoffs can still affect candidate counts. Worker timer sums may exceed
+elapsed time and must not be added as a wall-clock total.
+
+The standard identities prove result preservation. Scheduling, local copies,
+selection, intersection/sum merges, sequential reductions and memory bandwidth
+limit scaling. There is no guarantee of arbitrary or linear speedup with cores;
+short or strongly dependent families can be slower. The benchmark's Parallelise
+row uses IFast off and references Restrict, so it actually includes independent
+inner I work when enough constraints are present. No separate I/K grouping gates
+are exposed. \path{--all-optimizations} preserves the selected worker count.
+
+
+\textbf{Implementation.}\par
+\path{include/module_pruning.hpp}:\par
+worker groups and shared I/K budget;\par
+\path{../Persistence-Algebra/include/grlina/hom_generators.hpp}:\par
+composition batches;\par
+shared algebra parallel helpers.
+
+\clearpage\section{ITargetReuse}\label{sec:reuse}
+\textbf{Default and controls.} On. \path{--[no-]i-target-reuse}.
+
+
+Form $C=[M[\delta]\ J]$ once per target, reduce it while preserving its free
+ambient row basis, and reuse a generating matrix for its graded image in each
+I preimage solve. The preimage depends only on that image, so deleting redundant
+witness columns preserves it. See Appendix~\ref{sec:fused-proof}.
+Preparation costs a reduction but avoids repeating it per map. Fixed-target
+workers share prepared read-only data. IFast rebuilds it after changes; unchanged
+embedded generators keep it. It works with IPreInt either on or off. With reuse
+off, each preimage receives the original target presentation and J separately.
+
+
+\textbf{Implementation.}\par
+\path{include/pruning_generators.hpp}:\par
+\code{pruning_reduce_target}, \code{pruning_preimage_with_target};\par
+I-loop target preparation.
+
+\clearpage\section{KBatch}\label{sec:amort}
+\textbf{Default and controls.} On, superseded by KFilter when filtering is enabled. \path{--[no-]k-batch}.
+
+
+Without KFilter, concatenate images into the growing sum and minimize after
+16 images and at the final partial batch. With both switches off, minimize the
+sum after every image. Redundant columns still generate the same image, proving
+this schedule exact (Appendix~\ref{sec:k-reductions}). It saves reductions at
+the cost of larger intermediate matrices. KDeferReduce remains independently
+active. The benchmark fixes KBatch on, with KFilter taking precedence.
+
+
+\textbf{Implementation.}\par
+\path{include/module_pruning.hpp}:\par
+\code{compute_pruning_k::accumulate_images}.
+
+\clearpage\section{KFilter}\label{sec:k-filter}
+\textbf{Default and controls.} On; batch threshold 256 newly retained columns. \path{--[no-]k-filter}.
+
+
+Before appending a K image, remove zero columns and coefficient columns already
+available at componentwise earlier or equal degrees. Retain copies at incomparable
+degrees. A per-worker index starts with the existing sum, detects repetitions
+across maps, and remains valid after minimization because the sum only grows.
+Every discarded column is already generated at its birth grade, so the graded
+sum and its final preimage are unchanged. General linear dependencies still
+require exact minimization.
+
+Minimize after an image brings newly retained columns to at least 256, and
+at the final partial batch. A single image can exceed the threshold. This
+supersedes KBatch's 16-image schedule. Hash/index maintenance and stored patterns
+cost memory; the benchmark keeps this policy fixed and enabled.
+
+
+\textbf{Implementation.}\par
+\path{include/pruning_generators.hpp}:\par
+\code{PruningImageColumns};\par
+\path{include/module_pruning.hpp}:\par
+the K image accumulator.
+
+\clearpage\section{NilpotentSample}\label{sec:lowering-sampling}
+\textbf{Default and controls.} Off: zero rounds. \path{--[no-]nilpotent-sample}; \path{--nilpotent-sample-rounds}. Positive rounds enable the stage; a later negative stage flag disables it. Zero budget always wins.
+
+
+Sample supported products of supplied E-basis lifts with no equal-degree entries
+with quotient maps, obtaining certified directions in NQ or QN. The supplied
+basis's strictly lowering members need not span all of N. Insert exact quotient
+coordinates into the same certificate U as Nilpotent. Nilpotent lifting justifies
+omitting them; incomplete sampling leaves extra generators and preserves output.
+It uses at most half the 524288 base pair visits per side, adjusted by BudgetScale,
+and the 65536 symbolic-term product cap. The nilpotent group gate applies;
+E0Orbit can use remaining pair visits. Product and coordinate preparation may
+cost more than savings. The current benchmark never activates this stage.
+
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/hom_generators.hpp}:\par
+the lowering-product stage.
+
+\clearpage\section{E0BroadOrbit}\label{sec:orbit}
+\textbf{Default and controls.} Off: zero attempts. \path{--[no-]e0-broad-orbit}; \path{--e0-broad-orbit-rounds}. Positive attempts enable it; explicit later stage switches take precedence, with zero budget always off.
+
+
+Try broad sums of remaining complement maps or random subsets, instead of the
+small disjoint-support construction of E0Orbit. Ordinary left/right E actions
+extend the same U,G certificate, retaining a sum only when its new independent
+directions save at least one net map. Basis complements complete the returned
+family, so any early stop preserves generation. This is a separate optional
+search and is not included in the current benchmark.
+
+Independent defaults: hybrid alternating sum/random mode, random seed 923407,
+minimum net gain 1, patience 3 consecutive low-gain attempts; patience 0 disables
+early stopping. Input and product caps are 65536 terms each. A zero explicit
+pair cap means attempts times dim E, saturating on overflow. The seed-basis cap
+0 uses legacy broad seeds; a positive cap bounds random subsets. Time cap 0
+means unlimited. All counts use \path{--e0-broad-orbit-} followed by
+\path{rounds}, \path{seed-mode}, \path{random-seed}, \path{min-gain},
+\path{patience}, \path{seed-terms}, \path{product-terms}, \path{pair-visits},
+\path{seed-basis}, or \path{time-limit-ms}. No extra completed-product cap exists.
+Dense seeds, coordinate setup and unsuccessful trials can be expensive;
+OrbitScale is a separately opt-in policy.
+
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/hom_generators.hpp}:\par
+the broad/random complement-orbit stage.
+
+\clearpage\section{IReduceBatch}\label{sec:i-amortization}
+\textbf{Default and controls.} On. \path{--[no-]i-reduce-batch}.
+
+
+After each I constraint, cheaply reduce embedded generators modulo admissible
+parent relations and remove zeros. Keep nonzero redundant columns until their
+count reaches twice the last exact-cleanup count (minimum reference one), then
+minimize exactly. Finish pending cleanup at worker-group/pass boundaries and
+minimize merge intersections. Off means full minimization after every constraint.
+Both schedules preserve the generated submodule, and either IPreInt path depends
+only on that submodule. The containment convergence test is unchanged.
+This trades wider future kernels for fewer cleanup kernels. With IFast, changed
+embedded generators conservatively invalidate target caches. The benchmark fixes
+this policy on, unlike some archived measurements.
+
+
+\textbf{Implementation.}\par
+\path{include/module_pruning.hpp}:\par
+\code{apply_constraint}, \code{finish_reduction};\par
+\path{../Persistence-Algebra/include/grlina/module/submodule.hpp}:\par
+\code{reduce_generators_lazy}.
+
+\clearpage\section{KRestrictAuto}\label{sec:k-selection}
+\textbf{Default and controls.} \texttt{auto}. \cmd{--k-selection auto|always|never}; Restrict off overrides all three.
+
+
+When Restrict is on, I selects every pass. K initially selects unless its policy
+is never. With n candidates, r retained maps, selection time s and image-update
+time u, estimate avoided work as $a=u(n-r)/r$. After an eligible pass with
+nonzero K and $r>0$, if $s>a$ stop K selection for the remainder of this call.
+Always keeps selecting; never uses the full global K family. A new call starts
+afresh. Timings and parallelism can affect this performance heuristic.
+Visiting the complete family preserves exactly the K sum, so cutoff changes
+cost only. The benchmark fixes auto; it does not add policy-comparison rows.
+
+
+\textbf{Implementation.}\par
+\path{include/module_pruning.hpp}:\par
+\code{compute_pruning_k}.
+
+\clearpage\section{KDeferReduce}\label{sec:defer-k}
+\textbf{Default and controls.} Always active; no switch.
+
+
+The raw columns of fG already generate f(K) when G generates K. Append them
+without minimizing each individual image; minimize the combined sum according
+to KFilter/KBatch. Column concatenation represents the exact sum, proving
+correctness in Appendix~\ref{sec:k-reductions}. This removes a minimization per
+image but may pass redundant columns into the accumulator. Turning both
+batching policies off still leaves this optimization active.
+
+
+\textbf{Implementation.}\par
+\path{include/module_pruning.hpp}:\par
+calls \code{f.image(K, false, true)}.
+
+\clearpage\section{CompactColumns}\label{sec:compact-columns}
+\textbf{Default and controls.} Build default on. \path{-DGRLINA_USE_COMPACT_COLUMNS=ON|OFF}.
+
+
+Use the algebra library's compact sparse-column representation rather than
+ordinary vector columns. The encoded sorted row indices and F2 column operations
+represent the same matrices. Encoding and decoding cost work; memory savings
+depend on sparsity and row ranges. This is a build-time storage choice shared
+by the CLI and tests. The named-switch benchmark requires compact columns in
+every configuration and does not compare storage variants.
+
+
+\textbf{Implementation.}\par
+\path{CMakeLists.txt};\par
+the column storage types in Persistence-Algebra.
+
+\clearpage\section{PivotIndex}\label{sec:dense-pivots}
+\textbf{Default and controls.} Always active in pruning kernel calls; no switch.
+
+
+Store pivot owners in a row-indexed vector instead of an ordered map.
+This changes the lookup data structure, not the sparse matrices or reducer
+choices. Constant-time lookups cost initialization and storage proportional
+to the row count. The same partial pivot-owner function produces the same
+column operations; see Appendix~\ref{sec:pivot-progress}.
+
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/graded_linear_system.hpp}:\par
+\code{graded_kernel_with_pivots};\par
+pruning passes the dense-pivot option.
+
+\clearpage\section{LazyMaps}\label{sec:lazy-maps}
+\textbf{Default and controls.} Always active; no switch.
+
+
+Store each map as one sparse coefficient vector rather than keeping a full
+lift object for every family member. Construct a temporary lift on indexed
+access, retaining common source/target modules. Flattened entry $cn+r$ identifies
+column c and row r exactly, so no map information changes. This reduces resident
+family storage at the cost of reconstructing lifts when visited. Restriction
+batches and per-map loops control temporary lifetime.
+
+
+\textbf{Implementation.}\par
+\path{include/pruning_generators.hpp}:\par
+\code{PruningMapFamily}.
+
+\clearpage\section{RestrictBatch}\label{sec:restrict-batch}
+\textbf{Default and controls.} Always active when Restrict runs; no switch.
+
+
+Prepare grade-aware target relation reducers once for the selection, process
+at most 32 temporary maps/coefficient vectors per batch, and retain only sparse
+independence pivots. Normalize batch members concurrently when workers exist,
+then insert pivots sequentially in original map order. This returns the same
+selected basis indices as the corresponding ordered full-family elimination,
+with bounded temporary family storage. Pivots themselves can still be large.
+Repeated batches and lazy lift construction add overhead but avoid storing all
+restricted matrices at once.
+
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/matrices/matrix_algorithms.hpp}:\par
+\code{independent_matrix_family_indices_modulo_target_relations}.
+
+\clearpage\section{QCoordReuse}\label{sec:qcoord-reuse}\label{sec:composition-implementation}
+\textbf{Default and controls.} Lazy, shared preparation; no switch.
+
+
+Build the quotient-coordinate solver only when a nonzero product needs
+normalization or a newly constructed certificate factor needs membership
+checking. Normalize modulo target relations and W and express values in the
+fixed original Q basis. Reuse this same solver across stages and both sides;
+thread-safe one-time preparation prevents duplicate construction. Known-factor
+certificates can succeed without preparing it at all. Products of valid lifts
+need no new lifting solve. Exact normal forms and coordinate solving preserve
+classes; residuals outside the supplied invariant span raise an error. Persistent
+reducers use memory and first-use setup can dominate small searches.
+
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/hom_generators.hpp}:\par
+\code{PreparedCompositionCoordinates}, one-time \code{coordinates} preparation.
+
+\clearpage\section{SupportProducts}\label{sec:support-products}
+\textbf{Default and controls.} Always active inside composition searches; no switch.
+
+
+Cache row/column supports and index supported actions. Disjoint multiplication
+supports prove a raw product zero, avoiding multiplication and a pair visit.
+Count symbolic terms before cancellation and reject over-cap products before
+forming them. Exact F2 multiplication and grade-aware normalization determine
+accepted coordinates. Skips merely leave more complement generators, so they
+preserve generation. Support indexing and counting have costs and the cap can
+reject a product whose final canceled form would have been small. Numeric
+pair/term limits belong to the relevant search section, not another benchmark axis.
+
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/hom_generators.hpp}:\par
+support indices, \code{supported_actions}, \code{product}.
+
+\clearpage\section{BudgetScale}\label{sec:scaled-seeds}
+\textbf{Default and controls.} On. \path{--[no-]budget-scale}.
+
+
+For $D=\dim Q$ and $f=\max(1,D/17240)$, scale the base pair-visit allowance
+by f and the E0Orbit trial count and total seed-entry cap by $\sqrt f$,
+rounding upward and saturating on overflow. The 262144 certificate visits and
+65536 product-term cap do not scale. At $D\leq17240$ effective limits equal
+the base counts. Off interprets counts as absolute limits. Only work allowance
+changes; every accepted certificate remains exact. Large budgets can cost more
+than later savings. Broad-orbit limits use the separate OrbitScale policy.
+The current benchmark fixes BudgetScale on.
+
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/hom_generators.hpp}:\par
+\code{scaled_composition_seed_options}.
+
+\clearpage\section{OrbitScale}\label{sec:scaled-orbit}
+\textbf{Default and controls.} Off; E0BroadOrbit also requires positive attempts. \path{--[no-]orbit-scale}.
+
+
+For positive quotient/action dimensions and attempts, replace broad-orbit limits
+by dimension-dependent exploratory limits. Attempts are
+$\operatorname{clamp}(2\lceil\log_2(D+1)\rceil,12,40)$; subset width is
+$\min(D,\operatorname{clamp}(\lceil\sqrt D\rceil,8,256))$; pair visits are
+$\min(\text{attempts}\,\dim E,\max(8192,8D))$. Set patience to 8 and a
+5000 ms search-loop cap per side. The cap excludes shared preparation and is
+checked between batches, so it is not a bound on total stage elapsed time.
+Stopping leaves valid complement generators. It changes candidate sampling and
+cost, not the correctness checks. It is off throughout the current benchmark.
+
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/hom_generators.hpp}:\par
+\code{scaled_composition_orbit_options}.
+
+\clearpage\section{ProgressThrottle}\label{sec:progress-control}
+\textbf{Default and controls.} Always active; no switch.
+
+
+In serial loops print for the first visited map and whenever integer completion
+percentage changes, with at most 101 reports per nonempty pass. Avoid a clock
+read for every map and omit duplicate final reporting. Concurrent I/K execution
+suppresses per-map output to prevent interleaving. Reporting never enters the
+algebra, so results are unchanged. Formatting, writes and flushes that occur
+remain within measured pruning time; output devices can still affect cost.
+
+
+\textbf{Implementation.}\par
+\path{include/module_pruning.hpp};\par
+\path{src/progress.cpp}:\par
+\code{print_progress}.
+
+\clearpage\section{Hom solver selection}\label{sec:hom-solver-control}
+\textbf{Default and controls.} A-1/2 (\texttt{optimised}). \cmd{--hom-algorithm optimised|hom-exactness|full-restriction}.
+
+
+Choose the Hom algorithm (A-1/2, B, or A). All compute the same module-map space,
+though basis representatives and cost can differ. The QDirect single-solve
+shortcut is specific to A-1/2; the other algorithms retain the exact two-solve
+construction. Choosing a solver does not enable every other optimization.
+The current benchmark fixes A-1/2; the regression suite compares all three.
+
+
+\textbf{Implementation.}\par
+\path{src/utils.cpp};\par
+\path{../Persistence-Algebra/include/grlina/hom_algorithms.hpp}.
+
+\clearpage\section{Composition master switch}\label{sec:composition-master}
+\textbf{Default and controls.} On. \path{--[no-]composition-generators}.
+
+
+Gate Nilpotent, NilpotentSample, E0Orbit and E0BroadOrbit together. All also
+need their stage flags and positive work budgets. If no composition search
+is effective, avoid preparing its separate E action basis; the quotient path
+may still require E when QDirect is off. Disabling composition returns the
+ordinary vector-space family, preserving generation. The benchmark keeps this
+gate on and varies only its two named participating stages.
+
+
+\textbf{Implementation.}\par
+\path{include/pruning_options.hpp}:\par
+\code{composition_enabled};\par
+\path{include/pruning_generators.hpp}.
+
+\clearpage\section{Nilpotent group gate}\label{sec:nilpotent-group}
+\textbf{Default and controls.} On. \path{--[no-]nilpotent-reduction}.
+
+
+Gate Nilpotent and NilpotentSample only. Ordinary E0Orbit and E0BroadOrbit
+searches are independent of this gate. A stage with a zero budget remains off
+regardless of the gate. The conservative output-completion invariant proves
+correctness of any combination. The benchmark fixes the gate on; it varies
+the Nilpotent stage directly and fixes NilpotentSample off.
+
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/hom_generators.hpp}:\par
+\code{CompositionGeneratorOptions}.
+
+\clearpage\section{All-optimizations shortcut}\label{sec:all-optimizations}\label{sec:runtime-controls}
+\textbf{Default and controls.} Not implicitly requested. \path{--all-optimizations}.
+
+
+After parsing, enable the named algorithm flags including IPreInt and IFast,
+restore Thm32, enable the composition master, the nilpotent group, Nilpotent and
+E0Orbit, and enable the optional sampled/broad stages only if their round counts
+are positive. Preserve the requested worker count, chosen Hom solver, numeric
+budgets, and independently selected policies such as KFilter and IReduceBatch.
+This shortcut has post-parse precedence over the algorithm flags it sets;
+it does not turn a zero-round search into work. The named-switch benchmark
+sets every tested gate explicitly and does not use this shortcut.
+
+
+\textbf{Implementation.}\par
+\path{src/utils.cpp}:\par
+post-parse shortcut handling. Old CLI spellings remain aliases;\par
+profile output retains legacy keys for archived diagnostic scripts.
+
+\clearpage
+\appendix
+\section{Morphism families: quotient, composition, and restriction}\label{app:morphism-families}
+
+We describe three ways to reduce the number of morphisms used in pruning:
+identify lifts representing the same class, use composition generators,
+and discard maps whose restrictions are dependent at the current iteration.
+The first is Thm32; the Base configuration omits it.
+The other two are optional improvements. Each can reduce the number of image or preimage
+computations, but the preparation also costs time.
+
+Let $X$ be a finitely presented persistence module over $\K$ and let
+$\eps\geq0$. We use the notation of the manuscript, so
+$\End(X)_{2\eps}=\Hom(X,X(2\eps))$ and
+$\sh_X^{2\eps}\colon X\to X(2\eps)$ is the structure map. Recall that
+$I_0=X$, $K_0=0$, and
+\begin{align*}
+I_i&=\bigcap_{f\in\End(X)_{2\eps}}
+       f^{-1}\left(\sh_X^{2\eps}I_{i-1}\right),\\
+K_i&=\sum_{f\in\End(X)_{2\eps}}
+       \left(\sh_I^{2\eps}\right)^{-1}\left(fK_{i-1}\right),
+\end{align*}
+where $I$ is the stabilized first sequence and $K_i\sse I$.
+The arguments below work over any field; the implementation uses
+$\K=\mathbb F_2$.
+
+The mathematical $K_i$ below lies in the stabilized $I$. The code instead
+stores $\widehat K_i\subseteq X$, with $\widehat K_0=0$, and performs
+\[
+\widehat K_i=\eta^{-1}\left(\eta\widehat K_{i-1}
+ +\sum_{b\in\mathcal C_i}b\widehat K_{i-1}\right).
+\]
+Here $\mathcal C_i$ is the global K family or its retained restrictions.
+The final quotient is $I/(I\cap\widehat K)$, translated by $-\epsilon$.
+This distinction is revisited after the restriction proof. In an I pass the
+source submodule shrinks while its pass-start target is fixed; in a K pass
+the source submodule is fixed while image generators accumulate.
+
+We recall the two results from the manuscript that are used below,
+without repeating their proofs. Their original labels are retained in
+the source; numbering is local to this note.
+
+\begin{lemma}\label{lem_I_K_helper_lemma}
+For every $g\in\End(X)_0$ and $i\geq0$,
+\begin{itemize}
+\item[(i)] $I_{i+1}\sse I_i$ and $K_i\sse K_{i+1}$,
+\item[(ii)] $g(I_i)\sse I_i$,
+\item[(iii)] $g(K_i)\sse K_i$.
+\end{itemize}
+\end{lemma}
+
+\subsection{The Hom quotient}
+\label{sec:hom-classes}
+
+The first reduction uses representatives of
+\[
+Q\coloneqq
+\frac{\End(X)_{2\eps}}{\sh_X^{2\eps}\cdot\End(X)_0}.
+\]
+The denominator is the image of $g\mapsto\sh_X^{2\eps}\circ g$;
+this map need not be injective. The following result allows a basis of
+$Q$, and more generally any family satisfying its elementwise assumption.
+
+\begin{theorem}\label{thm_smaller_homset}
+Let $\B\sse\End(X)_{2\eps}$ be nonempty and suppose that, for every
+homogeneous $x\in X$,
+\[
+\Span\bigl(\B(x)\bigr)
+ +\sh_X^{2\eps}\End(X)_0(x)=\End(X)_{2\eps}(x).
+\]
+Then, for every $i\geq1$,
+\begin{align*}
+I_i&=\bigcap_{b\in\B}b^{-1}\left(\sh_X^{2\eps}I_{i-1}\right),\\
+K_i&=\left(\sh_I^{2\eps}\right)^{-1}
+       \left(\sum_{f\in\End(X)_{2\eps}}fK_{i-1}\right)\\
+   &=\left(\sh_I^{2\eps}\right)^{-1}
+       \left(\sum_{b\in\B}bK_{i-1}\right)
+     =\sum_{b\in\B}\left(\sh_I^{2\eps}\right)^{-1}
+       \left(bK_{i-1}\right).
+\end{align*}
+\end{theorem}
+
+\paragraph{Computing the quotient from lifts.}
+Fix a presentation $F_1\xrightarrow{R_X}F_0\twoheadrightarrow X$.
+Let $L_{2\eps}$ be the vector space of compatible lifts
+$F_0\to F_0(2\eps)$ and let $Z_{2\eps}$ consist of those inducing
+the zero module map. Define $L_0,Z_0$ similarly, and write $\tau$ for
+transport along the structure map. Then
+\[
+\End(X)_{2\eps}=L_{2\eps}/Z_{2\eps},
+\qquad
+Q\cong\frac{L_{2\eps}}{Z_{2\eps}+\tau L_0}.
+\]
+Thus we quotient by both zero-inducing lifts and transported degree-zero
+endomorphisms. For example, if two lifts differ by $z+\tau h$ with
+$z\in Z_{2\eps}$ and $h\in L_0$, they represent the same class in $Q$.
+
+To remove $Z_{2\eps}$, reduce each column of a lift modulo the target
+relations available at that column's source grade. Using a fixed linear
+reduction at each grade gives a normal form whose kernel is exactly
+$Z_{2\eps}$. Ordinary linear elimination of the resulting matrices
+modulo the transported endomorphisms therefore computes a basis of $Q$.
+Only relations born at or before the source grade may be used.
+
+\paragraph{Choosing the Hom algorithm.}\label{sec:hom-algorithms}
+The final option \code{hom_algorithm} in \code{End_d_0}, after
+\code{info}, selects one of the three algorithms in the
+Hom paper~\cite{hom-paper}. The library enum is
+\code{graded_linalg::HomAlgorithm}; the CLI option is \code{--hom-algorithm}.
+\begin{itemize}
+\item \code{optimised} (A-1/2 baseline): Algorithm A-1/2, implemented by
+\code{hom_space_optimised}. Local cokernels of the target presentation
+restrict the variables in the generator lift.
+\item \code{full-restriction} (Algorithm A; enum \code{full_restriction}).\\
+Implemented by \code{hom_space_full_restriction}. It additionally computes
+the graded kernel of the target presentation, extending that presentation
+by the next resolution map, and uses it to restrict the relation lift.
+It does not compute both complete resolutions.
+\item \code{hom-exactness} (Algorithm B; enum \code{hom_exactness}).\\
+The exactness branch of \code{hom_space_basis_new}. It uses exactness of
+$\Hom(-,Y)$ and structure maps between the target's graded pieces.
+\end{itemize}
+All three return actual Hom bases. They are selected through
+\code{hom_space_basis(source, target, hom_algorithm)}; the final quotient
+reduction is the same in every case. None is asserted to be uniformly faster.
+For example, \code{End_d_0(eta_d, false, HomAlgorithm::hom_exactness)}
+selects Algorithm B. Composition selection respects the same choice. The CLI and
+\code{PruningOptions} default to A-1/2, as do the bare \code{End_d_0}
+overloads. Every benchmark configuration selects A-1/2; B is available
+explicitly through \code{--hom-algorithm=hom-exactness}.
+
+In the code, the input module is \code{X} and its shifted target is
+\code{X_d}. The function \code{End_d_0} takes the actual shift $d$;
+it does not double it. In pruning $d=2\eps$, so the mathematical notation
+$\End(X)_{2\eps}$ in this note is $\End(X)_d$ at that call.
+
+\subsection{Composition generators}
+\label{sec:composition-generators}
+
+We can further reduce the families by regarding $Q$ as a module over
+$\End(X)_0$. The left and right actions are
+\[
+g\cdot[f]=[g(2\eps)\circ f],
+\qquad
+[f]\cdot g=[f\circ g].
+\]
+Both are well defined by naturality. We use left generators for $I_i$
+and right generators for $K_i$.
+
+\begin{theorem}\label{thm_composition_generators}
+Let $\B_I,\B_K\sse\End(X)_{2\eps}$ be nonempty sets satisfying
+\[
+Q=\sum_{b\in\B_I}\End(X)_0\cdot[b],
+\qquad
+Q=\sum_{b\in\B_K}[b]\cdot\End(X)_0.
+\]
+Then, for every $i\geq1$,
+\begin{align*}
+I_i&=\bigcap_{b\in\B_I}b^{-1}\left(\sh_X^{2\eps}I_{i-1}\right),\\
+K_i&=\left(\sh_I^{2\eps}\right)^{-1}
+       \left(\sum_{b\in\B_K}bK_{i-1}\right)
+     =\sum_{b\in\B_K}\left(\sh_I^{2\eps}\right)^{-1}
+       \left(bK_{i-1}\right).
+\end{align*}
+\end{theorem}
+
+\begin{proof}
+By the generating assumptions, \cref{thm_smaller_homset} gives the
+claimed formulas with $\B_I$ and $\B_K$ replaced by all compositions
+$g(2\eps)\circ b$ and $b\circ g$, respectively, where
+$g\in\End(X)_0$. It remains to see that these extra compositions
+do not change the intersection or the sums.
+
+\medskip\noindent $``I_i"\colon$
+By \cref{lem_I_K_helper_lemma} (ii) and naturality,
+$g(2\eps)$ preserves $\sh_X^{2\eps}I_{i-1}$. Thus
+$b(x)\in\sh_X^{2\eps}I_{i-1}$ implies
+$(g(2\eps)\circ b)(x)\in\sh_X^{2\eps}I_{i-1}$, so postcomposition
+adds no conditions.
+
+\medskip\noindent $``K_i"\colon$
+By \cref{lem_I_K_helper_lemma} (iii),
+$(b\circ g)K_{i-1}\sse bK_{i-1}$.
+Since equality holds for $g=\operatorname{id}_X$, precomposition
+changes neither the sum of images nor the sum of their preimages.
+\end{proof}
+
+One module generator can account for several independent classes.
+For example, if $Q=\K^2$ and the acting algebra contains both coordinate
+projections, then $(1,1)$ generates $Q$ as a module, although a
+vector-space basis requires two elements.
+
+\paragraph{Choosing the generators with bounded work.}
+Let $q_1,\ldots,q_d$ represent a basis of $Q$, and let
+$g_1,\ldots,g_t$ be a basis of $E=\End(X)_0$. A complete-action construction
+could compute all $2dt$ products $g_a(2\eps)\circ q_j$ and $q_j\circ g_a$,
+then greedily choose candidates. The production implementation instead uses
+the independently controlled searches in Sections~\ref{sec:nilpotent},
+\ref{sec:lowering-sampling}, \ref{sec:structured-seeds}, and~\ref{sec:orbit}.
+It caches supports and elementary-map relation checks, first inserts direct certificates, and evaluates only sampled or supported products within the requested caps. Full relation normalization and quotient-coordinate solvers are prepared only when a product or a new-factor membership check needs them.
+The smaller selected family is never substituted for the original
+vector-space basis in coordinate conversion.
+
+For ordinary candidates, stored action columns lie in the module generated
+by retained seeds. Appending the original basis maps at nonpivot coordinates
+completes that span. Nilpotent reduction permits both direct factorization certificates and sampled products from a
+strictly lowering nilpotent ideal $N\subset E$. Its left certificate satisfies
+$U\subseteq NQ+EG$ for the retained seeds $G$, with an analogous right
+certificate. If $C$ is the nonpivot complement, then
+$Q=U+\Span C\subseteq NQ+E(G\cup C)$. Nilpotence implies
+$Q=E(G\cup C)$; apply the same argument on the right. Thus the final families
+satisfy the generating assumptions of \cref{thm_composition_generators}
+even when only part of the action is explored. The separate note
+\code{budgeted_composition_generators.pdf} proves this certificate in detail.
+
+The choices of samples, seed mode, budgets and early stopping affect family
+size and setup time, not validity. They do not guarantee a smallest family
+or a speedup. The complete-action helpers remain available for independent
+small-instance checks, rather than forming the current pruning path.
+
+\paragraph{Effect of the global reductions.}
+Both \cref{thm_smaller_homset} and
+\cref{thm_composition_generators} preserve the original recurrences
+using a fixed global family. In particular, the shift need not be
+included in that family: its class in $Q$ is zero, since
+$\sh_X^{2\eps}=\sh_X^{2\eps}\circ\operatorname{id}_X$.
+For either global $K$ family $\B$, put $U=K_{i-1}$. The corresponding
+theorem and $U\sse K_i$ give
+\[
+\sh_X^{2\eps}U\sse\sum_{b\in\B}bU,
+\qquad
+K_i=(\sh_I^{2\eps})^{-1}\left(\sum_{b\in\B}bU\right).
+\]
+Thus adding $\sh_X^{2\eps}U$ to this image sum is redundant along
+the original sequence. This containment is a consequence of the
+recurrence; it is not asserted for an arbitrary submodule $U$.
+The further restriction reduction below need not preserve it.
+
+\subsection{Adaptive restriction}
+\label{sec:adaptive-restriction}
+
+A map that is needed globally may become redundant on the current
+submodule. We can therefore reduce the family again at the start of
+each iteration.
+
+Let $\B\sse\End(X)_{2\eps}$ be a finite candidate family and
+$U\sse X$. Consider
+\[
+T_U\colon\Span(\B)\longrightarrow
+\Hom\!\left(U,X(2\eps)/\sh_X^{2\eps}U\right),
+\qquad f\longmapsto[f|_U].
+\]
+Choose $\B_U\sse\B$ whose images form a basis of $\operatorname{im}T_U$.
+Thus $|\B_U|=\operatorname{rank}T_U\leq|\B|$.
+
+\begin{proposition}\label{prop:adaptive-restriction}
+With this choice,
+\begin{align*}
+U\cap\bigcap_{f\in\B}f^{-1}\left(\sh_X^{2\eps}U\right)
+ &=U\cap\bigcap_{b\in\B_U}b^{-1}\left(\sh_X^{2\eps}U\right),\\
+\sh_X^{2\eps}U+\sum_{f\in\B}fU
+ &=\sh_X^{2\eps}U+\sum_{b\in\B_U}bU.
+\end{align*}
+\end{proposition}
+
+\begin{proof}
+For every $f\in\B$, there are scalars $c_b$ such that
+\[
+\left(f-\sum_{b\in\B_U}c_bb\right)(U)\sse\sh_X^{2\eps}U.
+\]
+Consequently, the retained maps imply every omitted condition in the
+intersection and contain every omitted image in the sum, modulo
+$\sh_X^{2\eps}U$. The reverse inclusions follow from $\B_U\sse\B$.
+\end{proof}
+
+\paragraph{Effect on the iterations.}
+For $I_i$, apply the first equality with $U=I_{i-1}$: start the
+intersection at $U$ and visit only the maps in $\B_U$, keeping the
+target $\sh_X^{2\eps}U$ fixed.
+
+For $K_i$, let $\B$ be either global $K$ family above and put
+$U=K_{i-1}$. Its shifted image is already contained in the sum over
+$\B$, so the second equality gives
+\begin{equation}\label{eq:adaptive-restriction-k-update}
+K_i=(\sh_I^{2\eps})^{-1}
+ \left(\sh_X^{2\eps}U+\sum_{b\in\B_U}bU\right).
+\end{equation}
+Here the shifted summand must be retained: the proposition preserves
+the image sum only modulo $\sh_X^{2\eps}U$. A discarded map may have
+supplied precisely that part of the sum, even though its global class
+in $Q$ is nonzero. Consequently, replacing $\B$ by $\B_U$ in the
+earlier formula without retaining this term is not valid in general.
+There is no need to add the shift to the global family.
+
+Equivalently, one may carry the previous submodule forward explicitly:
+\begin{equation}\label{eq:adaptive-restriction-k-carry}
+K_i=U+(\sh_I^{2\eps})^{-1}
+          \left(\sum_{b\in\B_U}bU\right).
+\end{equation}
+Indeed, stability of $I$ gives $bU\sse\sh_X^{2\eps}I$ for every
+$b\in\B$, so taking the preimage of the sum in
+\cref{eq:adaptive-restriction-k-update} yields \cref{eq:adaptive-restriction-k-carry}.
+An implementation may therefore initialize the target image sum with
+$\sh_X^{2\eps}U$ and take one preimage, or sum $U$ with the preimage
+of the retained image sum.
+
+For example, if $f_3|_U=f_1|_U+f_2|_U$ modulo
+$\sh_X^{2\eps}U$, we may omit $f_3$, even when the three global
+classes are independent. The restriction proposition itself needs no
+invariance assumption on $U$ and applies both to a basis of $Q$ and
+to composition generators.
+
+\paragraph{Why the shifted summand cannot be omitted.}
+This can fail even at an actual iterate and with a global family
+that already excludes the shift. In one parameter, take $2\eps=1$ and
+\[
+X=A\oplus C,\qquad A=\K_{[0,1)},\quad C=\K_{[0,2)},
+\]
+where $\K_J$ denotes the interval module on $J$, and write
+$s=\sh_X^1$. Let $b$ vanish on $C$ and map $A$ to $C(1)$ by the
+identity on their overlap $[0,1)$. Then
+\[
+\End(X)_1=\Span\{s,b\},\qquad
+s\End(X)_0=\Span\{s\},
+\]
+so $\B=\{b\}$ represents a basis of $Q$. Both maps have image in
+$sX$, hence $I=X$, and the original recurrence gives
+\[
+K_0=0,\qquad
+K_1=\ker s=A\oplus\K_{[1,2)},\qquad
+K_2=X,\qquad K_3=X.
+\]
+At $U=K_2=X$ we have $bU=sU\ne0$. Thus $T_U(b)=0$ and
+$\B_U=\varnothing$, although
+\[
+\sum_{b\in\B}bU=sU\ne0=\sum_{b\in\B_U}bU.
+\]
+Omitting the shifted summand would give $K_3=\ker s=K_1$ and
+incorrectly shrink the sequence. Retaining it gives
+$K_3=s^{-1}(sX)=X$, as required.
+
+\paragraph{Computing the restrictions.}
+Let $G$ lift generators of $U$, let $S$ lift generators of
+$\sh_X^{2\eps}U$, and let $R$ be the relation matrix of $X(2\eps)$.
+For each $f\in\B$, form $fG$ and reduce each column modulo the columns
+of $[\,R\mid S\,]$ available at its grade. Flatten the residual
+columns into one coefficient vector and retain an independent subset
+of these vectors.
+
+This computes the required dependencies because a combination of
+residuals vanishes exactly when the corresponding map sends every
+generator of $U$ into $\sh_X^{2\eps}U$. That is equivalent to sending
+all of $U$ there, hence to lying in $\ker T_U$. As in the Hom quotient,
+the reduction at each grade is fixed and uses only columns available
+at that grade. A presentation of $U$ is not required.
+
+The switch \code{--restrict} performs this test at the start of
+each iteration. During the $I$ intersection, the target
+$\sh_X^{2\eps}I_{i-1}$ stays fixed; during the $K$ sum, the source
+$K_{i-1}$ stays fixed. Thus the dependencies remain valid throughout
+the iteration. For the $K$ update, initialize the image sum with
+$\sh_X^{2\eps}K_{i-1}$ before adding the selected images, as in
+\cref{eq:adaptive-restriction-k-update}. The global quotient basis or composition
+generators do not change; only the maps visited in this iteration do.
+
+\paragraph{Empty families.}
+An empty restriction family means that the intersection leaves $U$
+unchanged, or that the image sum reduces to $\sh_X^{2\eps}U$.
+The preimage in the $K$ update must still be taken. In particular,
+at $K_0=0$ every restriction vanishes, but
+$K_1=\ker(\sh_I^{2\eps})$. At later iterations, $U$ already contains
+this kernel, so an empty restriction family gives
+$(\sh_I^{2\eps})^{-1}(\sh_X^{2\eps}U)=U$, not a reset to the kernel.
+If $Q=0$, take $\B=\{0\}$ in
+\cref{thm_smaller_homset}; this gives $I=X$ and
+$K=\ker(\sh_X^{2\eps})$, which is also the code's direct return.
+
+\paragraph{Implementation.}
+The numbered sections above give the current names and defaults. Thm32 selects
+Q instead of H; QDirect chooses its construction. Nilpotent and E0Orbit reduce
+the global generating families; Restrict reduces the pass-local families.
+IPreInt, ProjSolve, target reuse and cleanup policies reduce operation costs.
+Only PivotIndex, KDeferReduce and ProgressThrottle are unconditional low-level
+loop optimizations; IPreInt has an explicit off path. Parallelise requires
+multiple workers and uses fixed-target I groups only when IFast is off.
+The current benchmark varies exactly its nine named switches and fixes the
+other production policies. Optional sampled/broad searches have zero rounds.
+
+Persistence-Algebra implements Hom computations, quotient coordinates,
+budgeted composition searches and grade-aware independence. Pruning's policy
+helpers in \path{include/pruning_generators.hpp} are called by
+\code{prepare_pruning_pair} and the I/K pass functions. Composition retains a
+separate E basis for its actions. A-1/2 uses \code{End_d_0_coefficients} for Q
+and W; \code{budgeted_composition_generators} selects global families;
+\code{hom_image_basis_indices} selects pass-local restrictions. The canonical
+CLI uses \path{--thm32}, \path{--q-direct}, \path{--nilpotent},
+\path{--e0-orbit}, and \path{--restrict}. Old spellings are compatibility aliases.
+
+There is one difference in how the code represents the $K$ computation.
+It maintains submodules $\widehat K_i\sse X$ using
+\[
+\widehat K_i=(\sh_X^{2\eps})^{-1}
+ \left(\sh_X^{2\eps}\widehat K_{i-1}
+       +\sum_{b\in\mathcal C_i}b\widehat K_{i-1}\right),
+\qquad \widehat K_0=0,
+\]
+where $\mathcal C_i=\B_K$ without \code{--restrict} and
+$\mathcal C_i=(\B_K)_{\widehat K_{i-1}}$ with it. It forms
+$I/(I\cap\widehat K)$ at the end. The code already initializes
+\code{L} with \code{eta_X.image(K)}, adds the selected images, and
+takes \code{eta_X.preimage(L)}. Thus it retains the shifted image
+required by \cref{prop:adaptive-restriction}; no change to the global family is needed.
+The full updates preserve
+invariance under $\End(X)_0$ by naturality and closure under
+postcomposition. For an invariant $V$, the generating assumptions put
+every omitted image in $\sh_X^{2\eps}V+\sum_{b\in\B_K}bV$.
+Thus the quotient and composition reductions preserve these updates,
+and the restriction reduction follows from \cref{prop:adaptive-restriction}.
+
+Use \code{--profile} to compare the initial and retained map counts
+and the total running time, including preparation. The
+\code{pruning_optimizations} test checks pruning pairs, output
+isomorphism, and iteration counts across switch combinations, including
+empty quotients and nonzero shift kernels.
+\clearpage
+\section{Correctness of efficient submodule operations}\label{app:submodule-operations}
+Let $M$ be a finitely presented bigraded persistence module over $\F$, let
+$N=M(\delta)$ for $\delta=(2\epsilon,2\epsilon)$ with $\epsilon\ge0$, and let $\eta:M\to N$
+be the canonical structure map. For the map families selected for pruning,
+an I pass starts at $U\subseteq M$ and computes
+\[
+ U_0=U,\qquad U_i=U_{i-1}\cap f_i^{-1}(J),\qquad J=\eta U.
+\]
+A K pass starts at $V\subseteq M$ and computes
+\[
+ L=\eta V+\sum_{j=1}^{r}h_j(V),\qquad V_{\mathrm{next}}=\eta^{-1}(L).
+\]
+With IFast off, the target $J$ and source $V$ remain fixed throughout their respective
+passes. The following changes reduce the cost of these operations while
+preserving the resulting graded submodules.
+
+\subsection{Projected kernel computation}\label{sec:projected-proof}
+Let $F$ be a free-generator lift of $f:M\to N$, let $S$ lift generators
+of $J\subseteq N$, and let $R_N$ be the target relation matrix, all in the
+same free target basis. At each grade, a free-source vector $x$ represents
+an element of $f^{-1}(J)$ precisely when
+\[
+ Fx=Sy+R_Nz
+ \quad\text{for some }y,z.
+\]
+Consequently, if $F$ has $n$ columns, the projection onto the first $n$
+coordinates gives the preimage in the free source:
+\begin{equation}\label{eq:projection}
+ D=[\,F\mid S\mid R_N\,],\qquad
+ \pi=[\,\Id_n\mid0\mid0\,],\qquad \pi(\ker D).
+\end{equation}
+Its image in $M$ is $f^{-1}(J)$. A full kernel reduction tracks column
+operations in an auxiliary matrix initialized to the identity
+\cite[Section~3]{mpfree}. Since only the first $n$ coordinates are needed,
+the projected path instead initializes the auxiliary matrix to $\pi$ and applies the same
+column operations to it. When a column of $D$ becomes zero, its auxiliary
+column is returned if nonzero. Column permutations and grade assignments
+are shared by the two matrices.
+
+\begin{proposition}
+The projected reduction returns graded generators of $\pi(\ker D)$.
+\end{proposition}
+\begin{proof}
+Let $A$ denote the operation history of the corresponding full kernel
+reduction, so its current matrix is $DA$. The projected auxiliary matrix
+is initially $\pi$ and remains $\pi A$, since each column operation
+preserves this identity. Thus every kernel generator $k$ emitted by the
+full reduction is replaced by $\pi k$ at the same grade. If the full
+generators are $k_1,\ldots,k_s$, their images generate $\pi(\ker D)$;
+zero images may be discarded.
+\end{proof}
+
+The full-kernel auxiliary invariant is described in \cite[Section~3]{mpfree};
+the projected auxiliary construction here is a direct adaptation of that
+invariant, rather than a separately stated algorithm in that paper.
+This avoids storing and adding the witness coordinates $y,z$. For $q$
+columns of $D$, the auxiliary matrix has $n$ rather than $q$ rows; the
+reduction of $D$ itself is unchanged. The gain depends on the nonzero
+entries in the discarded auxiliary rows. Projected generators can still
+be redundant and may require subsequent minimization.
+
+\subsection{Restricting I preimages and reusing their target}\label{sec:fused-proof}
+Two changes simplify the repeated I updates. First, compute the preimage
+on the current submodule rather than on all of $M$. If
+$G:P\twoheadrightarrow U_{i-1}$ is a free generator map, then
+\begin{equation}\label{eq:fused}
+ U_{i-1}\cap f_i^{-1}(J)=G\bigl((f_iG)^{-1}(J)\bigr).
+\end{equation}
+Second, reduce the common target generators once per pass. If $S$ lifts
+generators of $J$, replace $C=[\,R_N\mid S\,]$ by a graded generator
+matrix $C'$ with the same image in the same free target module. Each
+preimage then uses $C'$ as its witness block.
+
+\begin{proposition}
+Equation~\eqref{eq:fused} holds without assuming that $G$ is injective.
+Moreover, for any graded map $A$ into the common free target,
+\begin{equation}\label{eq:target}
+ \pi_A\ker[\,A\mid C\,]=\pi_A\ker[\,A\mid C'\,],
+\end{equation}
+where $\pi_A$ projects onto the domain of $A$.
+\end{proposition}
+\begin{proof}
+An element $x$ of the left side of~\eqref{eq:fused} has a lift $p\in P$
+with $Gp=x$ and $f_iGp\in J$; conversely, every such $p$ maps into
+that intersection. For~\eqref{eq:target}, in each grade a vector $x$
+belongs to the first projected kernel exactly when $Ax\in\im C$.
+Since $\im C=\im C'$ as graded submodules, this is equivalent to
+membership in the second projected kernel.
+\end{proof}
+
+The fused update multiplies the lift of $f_i$ by $G$, computes the
+preimage in $P$, and maps its generators back by $G$. It eliminates a
+separate intersection and is particularly useful when the current
+generator domain is small. Target preparation removes redundant witness
+columns from every preimage in the pass, although each map still requires
+its own kernel reduction. Both changes combine with projected tracking.
+The target reduction must preserve the ambient row basis and the image
+at every grade; presentation minimization that cancels rows cannot be
+substituted without also transforming the maps.
+
+\subsection{Deferring reductions in the K sum}\label{sec:k-reductions}
+If $G$ generates the fixed submodule $V$, the columns of $h_jG$ already
+generate $h_j(V)$. We can therefore omit their individual minimization
+and append them directly to the accumulator for $L$. Independently, we
+can minimize the accumulated sum after each batch of $b$ images instead
+of after every image; the KBatch fallback uses $b=16$ (KFilter instead counts 256 retained columns) and also reduces
+the final partial batch.
+
+\begin{proposition}
+Omitting individual image minimizations and batching sum minimizations
+preserve $L$ and $V_{\mathrm{next}}$, separately or together.
+\end{proposition}
+\begin{proof}
+Appending generator matrices represents the sum of their images, and
+exact generator minimization preserves that image. Hence, after processing
+the first $k$ maps, the accumulator generates
+$\eta V+\sum_{j=1}^{k}h_j(V)$, regardless of the reduction schedule.
+As $V$ is fixed, the final sum and its preimage under $\eta$ are unchanged.
+\end{proof}
+
+For nonzero $V$ and $r$ images, these changes remove $r$ individual image reductions and
+replace $r$ sum reductions by $\lceil r/b\rceil$. This excludes the
+initial construction of $\eta V$ and the final preimage. Batching trades
+fewer reductions for larger intermediate matrices. If the map family or
+$V$ is empty, the preimage step still runs: in particular, at $V=0$ it
+returns $\ker\eta$.
+
+\subsection{Pivot lookup and progress output}\label{sec:pivot-progress}
+The reduction stores the owner of each pivot row in a row-indexed array
+instead of a balanced search tree. Both structures represent the same
+partial function from rows to columns, so, by induction over lookups and
+updates, they choose the same reducers and perform the same column
+operations. Array access takes constant time, at the cost of initialization
+and storage proportional to the number of rows. Finally, reporting progress
+only when the integer percentage changes bounds the number of writes per
+pass by 101. These writes do not enter any algebraic computation.
+
+\paragraph{Current switch status.}
+IPreInt is independently switchable. KDeferReduce, ProgressThrottle and PivotIndex are always active.
+Projected tracking, amortized sums, and target reuse remain optional, with
+commands and declaring headers in Sections~\ref{sec:proj}, \ref{sec:amort},
+and~\ref{sec:reuse}. The identities above justify the
+constructions independently of these defaults.
+
+
+\begin{thebibliography}{2}
+\bibitem{mpfree}
+M.~Kerber and A.~Rolle.
+\emph{Fast Minimal Presentations of Bi-graded Persistence Modules}.
+ALENEX 2021; extended version,
+\href{https://arxiv.org/abs/2010.15623}{arXiv:2010.15623}.
+\bibitem{hom-paper}
+J.~Jendrysiak.
+\emph{Computing Homomorphisms of Poset Representations with Applications to
+Multiparameter Persistence}.
+\href{https://arxiv.org/abs/2604.10381}{arXiv:2604.10381}, 2026.
+\end{thebibliography}
+\end{document}

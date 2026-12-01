@@ -1,4 +1,5 @@
-"""Worker subprocess handling shared by runtime experiments and their checks."""
+"""Worker subprocess handling and time budgets shared by experiments."""
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -47,5 +48,65 @@ def run_worker(worker, arguments, timeout):
     if status == "ok" and not metrics:
         status, error = "error", "Worker produced no metrics"
     return metrics, status, time.perf_counter() - start, error
+
+
+
+
+# Shared experiment process limits; these do not change pruning policies.
+TIMEOUT_SECONDS = 600
+MEMORY_MB = 12288
+
+def elapsed_time():
+    """Elapsed OS clock including system sleep where the platform exposes it."""
+    clock_id = getattr(time, "CLOCK_BOOTTIME", getattr(time, "CLOCK_MONOTONIC", None))
+    return time.clock_gettime(clock_id) if clock_id is not None else time.monotonic()
+
+
+def measure(command, stdout_path, stderr_path, timeout, *, timeout_clock="awake"):
+    if timeout_clock not in ("awake", "elapsed"):
+        raise ValueError("Expected awake or elapsed timeout clock")
+    clock = time.monotonic if timeout_clock == "awake" else elapsed_time
+    start = clock()
+    with stdout_path.open("w") as stdout, stderr_path.open("w") as stderr:
+        process = subprocess.Popen(command, stdout=stdout, stderr=stderr)
+        try:
+            while True:
+                remaining = timeout - (clock() - start)
+                if remaining <= 0:
+                    process.kill()
+                    process.wait()
+                    return "timeout", clock() - start, f"Exceeded {timeout:g} seconds"
+                try:
+                    code = process.wait(timeout=min(30, remaining))
+                    status = "ok" if code == 0 else "memory_limit" if code == 75 else "error"
+                    return status, clock() - start, "" if code == 0 else f"Worker exited with status {code}"
+                except subprocess.TimeoutExpired:
+                    lines = stdout_path.read_text().splitlines()
+                    print(f"  {clock()-start:.0f}s: {lines[-1] if lines else 'preparing input'}", flush=True)
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait()
+
+
+def total_budget(directory, seconds):
+    """Persist one deadline; restarting the launcher never renews its budget."""
+    path = directory / "budget.json"
+    if path.exists():
+        budget = json.loads(path.read_text())
+        if budget["seconds"] != seconds:
+            raise ValueError("The saved total time budget differs")
+        return budget
+    now, elapsed = time.time(), elapsed_time()
+    budget = dict(seconds=seconds, started_unix=now, deadline_unix=now + seconds,
+                  deadline_elapsed=elapsed + seconds,
+                  started_utc=datetime.fromtimestamp(now, timezone.utc).isoformat(),
+                  deadline_utc=datetime.fromtimestamp(now + seconds, timezone.utc).isoformat())
+    path.write_text(json.dumps(budget, indent=2) + "\n")
+    return budget
+
+
+def remaining_budget(budget):
+    return min(budget["deadline_unix"] - time.time(), budget["deadline_elapsed"] - elapsed_time())
 
 

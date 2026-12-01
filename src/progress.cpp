@@ -9,33 +9,74 @@ void print_module_pruning_profile(std::ostream& out, const PruningProfile& profi
   const auto flags = out.flags();
   const auto precision = out.precision();
   out << "\nModule pruning options (0=off, 1=on):"
+      << " thm32=" << int(options.thm32)
+      << " proj_solve=" << int(options.proj_solve)
+      << " i_pre_int=" << int(options.i_pre_int)
+      << " q_direct=" << int(options.q_direct)
+      << " nilpotent=" << int(options.composition_generators && options.composition_budget.certificates_enabled())
+      << " e0_orbit=" << int(options.composition_generators && options.composition_budget.seeds_enabled())
+      << " restrict_maps=" << int(options.restrict_maps)
+      << " i_fast=" << int(options.i_fast)
+      << " parallelise=" << int(options.threads > 1)
+      << " i_target_reuse=" << int(options.i_target_reuse)
+      << " k_batch=" << int(options.k_batch)
+      << " k_filter=" << int(options.k_filter)
+      << " i_reduce_batch=" << int(options.i_reduce_batch)
       << " threads=" << options.threads
-      << " projected_preimages=" << int(options.projected_preimages)
-      << " full_end_space=" << int(options.full_end_space)
+      << " projected_preimages=" << int(options.proj_solve)
+      << " full_end_space=" << int(!options.thm32)
       << " composition_generators=" << int(options.composition_generators)
-      << " nilpotent_reduction=" << int(options.composition_generators && options.composition_budget.nilpotent_reduction)
-      << " complement_orbit_generators=" << int(options.composition_generators && options.composition_budget.complement_orbit)
-      << " amortize_reductions=" << int(options.amortize_reductions)
+      << " nilpotent_reduction=" << int(options.composition_generators && options.composition_budget.nilpotent_enabled())
+      << " nilpotent_certificates=" << int(options.composition_generators && options.composition_budget.certificates_enabled())
+      << " nilpotent_products=" << int(options.composition_generators && options.composition_budget.lowering_enabled())
+      << " structured_action_generators=" << int(options.composition_generators && options.composition_budget.seeds_enabled())
+      << " broad_action_generators=" << int(options.composition_generators && options.composition_budget.orbit_enabled())
+      << " composition_certificates=" << int(options.composition_generators && options.composition_budget.certificates_enabled())
+      << " composition_lowering=" << int(options.composition_generators && options.composition_budget.lowering_enabled())
+      << " composition_seeds=" << int(options.composition_generators && options.composition_budget.seeds_enabled())
+      << " complement_orbit_generators=" << int(options.composition_generators && options.composition_budget.orbit_enabled())
+      << " amortize_reductions=" << int(options.k_batch)
+      << " amortize_i_reductions=" << int(options.i_reduce_batch)
       << " hom_algorithm=" << graded_linalg::hom_algorithm_name(options.hom_algorithm)
-      << " adaptive_restriction=" << int(options.adaptive_restriction)
-      << " reuse_target_reductions=" << int(options.reuse_target_reductions)
-      << " single_solve_quotient=" << int(options.single_solve_quotient)
-      << " update_i_target=" << int(options.update_i_target)
-      << " minimize_i_target=" << int(options.minimize_i_target)
-      << " parallel_i=" << int(options.parallel_i)
-      << " parallel_k=" << int(options.parallel_k) << '\n'
+      << " adaptive_restriction=" << int(options.restrict_maps)
+      << " reuse_target_reductions=" << int(options.i_target_reuse)
+      << " single_solve_quotient=" << int(options.q_direct)
+      << " update_i_target=" << int(options.i_fast)
+      << " parallel_i=" << int(options.parallel_i_enabled())
+      << " parallel_k=" << int(options.parallel_k_enabled())
+      << " filter_k_images=" << int(options.k_filter) << '\n'
       << "I iterations: " << profile.i_iterations << "; K iterations: " << profile.k_iterations << '\n'
-      << (options.full_end_space ? "Initial full Hom basis: " : "Initial Hom quotient: ") << profile.original_maps
+      << (!options.thm32 ? "Initial full Hom basis: " : "Initial Hom quotient: ") << profile.original_maps
       << "; I maps: " << profile.i_maps << "; K maps: " << profile.k_maps << '\n';
-  print_composition_options(out, options.composition_budget);
+  print_composition_options(out, options.composition_budget, options.composition_generators);
+  if (options.composition_enabled()) for (std::size_t side = 0; side < 2; ++side) {
+    const auto& stats = profile.composition_statistics[side];
+    out << "Composition stages " << (side ? "K" : "I")
+        << ": nilpotent-certificates=" << stats.elementary_certificates
+        << " nilpotent-rank=" << stats.nilpotent_rank
+        << " structured-attempts=" << stats.structured_attempts
+        << " structured-retained=" << stats.e0_orbit
+        << " structured-maps-saved=" << stats.nilpotent_generators - stats.structured_generators
+        << " broad-attempts=" << stats.orbit_attempts
+        << " broad-retained=" << stats.orbit_seeds << '\n';
+  }
+  out << "Maximum worker budgets: I " << profile.i_thread_budget_max
+      << "; K " << profile.k_thread_budget_max << " (not simultaneous counts)\n";
+  if (options.k_filter)
+    out << "K image columns: " << profile.k_image_columns
+        << "; zero: " << profile.k_zero_columns
+        << "; graded duplicates: " << profile.k_duplicate_columns
+        << "; retained: " << profile.k_retained_columns << '\n';
   if (options.composition_enabled())
     out << "Actual End dimension: " << profile.end_dimension
-        << (options.full_end_space ? "; full Hom dimension: " : "; Hom/eta End dimension: ")
+        << (!options.thm32 ? "; full Hom dimension: " : "; Hom/eta End dimension: ")
         << profile.original_maps << '\n';
-  if (options.adaptive_restriction)
+  if (options.restrict_maps)
     out << "Adaptive restrictions retained (all passes): I " << profile.i_restriction_kept
         << '/' << profile.i_restriction_candidates << "; K " << profile.k_restriction_kept
         << '/' << profile.k_restriction_candidates << '\n';
+  out << "K selection: " << options.k_selection << "; disabled after pass "
+      << profile.k_selection_disabled_after_pass << " (0 = no automatic stop)\n";
   out
       << std::fixed << std::setprecision(6) << std::left << std::setw(26) << "Operation"
       << std::right << std::setw(10) << "Calls" << std::setw(14) << "Seconds" << '\n';
@@ -44,19 +85,28 @@ void print_module_pruning_profile(std::ostream& out, const PruningProfile& profi
         << std::setw(10) << timing.calls << std::setw(14) << timing.seconds << '\n';
   };
   row("Total", profile.total);
-  row(options.full_end_space ? "End_d" : "End_d/0", profile.basis);
+  row(!options.thm32 ? "End_d" : "End_d/0", profile.basis);
   row("  End_0", profile.end0); row("  Hom quotient", profile.hom_quotient);
   row("  Composition generators", profile.composition); row("Map family setup / lifts", profile.map_lifts);
+  row("I active map lifts", profile.i_map_lifts); row("K active map lifts", profile.k_map_lifts);
   row("I phase", profile.i_phase); row("K phase", profile.k_phase);
-  row("I shift image", profile.i_shift); row("I target minimization", profile.i_target_reduce);
+  row("K image/sum group (wall)", profile.k_updates);
+  row("I shift image", profile.i_shift);
   row("I target preparation", profile.i_target_prepare);
   row("I adaptive restriction", profile.i_adaptive_restriction); row("K adaptive restriction", profile.k_adaptive_restriction);
   row("I preimage", profile.i_preimage); row("I intersection", profile.i_intersection);
   row("I image / composition", profile.i_image); row("I generator reduction", profile.i_reduce);
+  row("I cheap generator cleanup", profile.i_cleanup);
   row("I convergence check", profile.i_equal); row("K preimage", profile.k_preimage);
   row("K image / composition", profile.k_image); row("K sum", profile.k_sum);
   row("K generator reduction", profile.k_reduce);
   row("K worker sums", profile.k_merge);
+  row("  I merge minimization", profile.i_merge_reduce);
+  row("  K merge minimization", profile.k_merge_reduce);
+  row("  K preimage minimization", profile.k_preimage_reduce);
+  row("  K sum minimization", profile.k_sum_reduce);
+  row("  K shift (in K image)", profile.k_shift);
+  row("  K shift minimization", profile.k_shift_reduce);
   row("K convergence check", profile.k_equal); row("Quotient", profile.quotient);
   row("Presentation", profile.presentation); row("Minimization", profile.minimize);
   out << "Phase times include progress output. Operation times include internal minimization.\n";

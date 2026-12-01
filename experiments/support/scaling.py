@@ -6,13 +6,22 @@ import statistics
 import subprocess
 import tempfile
 import time
+from .generator_options import STAGE_SWITCHES
 
 # One-at-a-time comparisons against a quotient-based baseline. Full End is the
 # unoptimized control for measuring the quotient's speedup (reverse ratio).
 SWITCHES = ["projected-preimages", "amortize-reductions",
             "full-end-space", "nilpotent-reduction", "adaptive-restriction",
             "reuse-target-reductions", "complement-orbit-generators", "single-solve-quotient",
-            "update-i-target"]
+            "update-i-target", "filter-k-images"]
+# Preserve the old bit positions for archived mask-based workers. Current tables
+# select the four composition algorithms explicitly instead of the former group.
+LEGACY_SWITCHES = [name for name in SWITCHES
+                   if name not in ("nilpotent-reduction", "complement-orbit-generators")] + list(STAGE_SWITCHES)
+# The current experiment varies exactly these nine named switches.
+BENCHMARK_SWITCHES = ["thm32", "q-direct", "proj-solve", "i-pre-int", "nilpotent",
+                      "e0-orbit", "restrict", "i-fast", "parallelise"]
+
 
 
 def presentation_info(path, *, per_axis=False):

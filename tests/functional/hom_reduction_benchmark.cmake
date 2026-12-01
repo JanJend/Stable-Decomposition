@@ -8,7 +8,7 @@ set(input "${work}/incomparable free generators.scc")
 # End_0 is diagonal (dimension 2). At shift 1 all four matrix units exist;
 # Q has dimension 2 and one generator per side, while full Hom needs two.
 file(WRITE "${input}" "scc2020\n2\n0 2 0\n0 1 ;\n1 0 ;\n")
-execute_process(COMMAND "${BENCHMARK}" "${input}" 0 0.5 --compare-methods --adaptive
+execute_process(COMMAND "${BENCHMARK}" "${input}" 0 0.5 --compare-methods --adaptive --composition-orbit-rounds 12
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 60)
 if(NOT result EQUAL 0)
     message(FATAL_ERROR "Benchmark failed: ${output}\n${errors}")
@@ -21,9 +21,16 @@ foreach(expected "hom_algorithm=optimised" "End_0_dimension=2" "End_d_basis\t2\t
         message(FATAL_ERROR "Missing '${expected}': ${output}")
     endif()
 endforeach()
-foreach(method nilpotent_reduction complement_orbit combined)
-    foreach(expected "quotient_${method}\t0\t0\t" "quotient_${method}\t1\t1\t"
-            "full_${method}\t1\t1\t" "full_${method}\t2\t2\t")
+foreach(method nilpotent_reduction structured_action complement_orbit combined)
+    if(method STREQUAL "nilpotent_reduction")
+        set(nonzero_quotient 2)
+        set(nonzero_full 4)
+    else()
+        set(nonzero_quotient 1)
+        set(nonzero_full 2)
+    endif()
+    foreach(expected "quotient_${method}\t0\t0\t" "quotient_${method}\t${nonzero_quotient}\t${nonzero_quotient}\t"
+            "full_${method}\t2\t2\t" "full_${method}\t${nonzero_full}\t${nonzero_full}\t")
         string(FIND "${output}" "${expected}" position)
         if(position EQUAL -1)
             message(FATAL_ERROR "Missing '${expected}': ${output}")
@@ -58,7 +65,7 @@ endif()
 # A generator killed by the shift must disappear even on the no-quotient route:
 # these sizes count module maps, not distinct lifts of the zero map.
 file(WRITE "${input}" "scc2020\n2\n1 1 0\n0.5 0.5 ; 0\n0 0 ;\n")
-execute_process(COMMAND "${BENCHMARK}" "${input}" 1 --compare-methods
+execute_process(COMMAND "${BENCHMARK}" "${input}" 1 --compare-methods --composition-orbit-rounds 12
     RESULT_VARIABLE result OUTPUT_VARIABLE output ERROR_VARIABLE errors TIMEOUT 30)
 if(NOT result EQUAL 0 OR NOT output MATCHES "End_d_basis\t0\t0\t"
         OR NOT output MATCHES "full_combined\t0\t0\t")

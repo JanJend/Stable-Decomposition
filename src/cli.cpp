@@ -73,18 +73,24 @@ void write_hilbert_images(Module& input, Module& output, const fs::path& prefix,
 
 #ifdef PRUNING_WITH_AIDA
 namespace {
+template<class Matrix>
 struct Decomposition {
-    aida::Block_list blocks;
+    aida::Block_list_t<Matrix> blocks;
     std::map<std::string,int> types, signatures;
 };
 
-Decomposition decompose(const Module& module, const fs::path& path = {}) {
-    Decomposition result;
-    aida::Module working{aida::GradedMatrix(module.presentation())};
+template<class Matrix>
+auto decompose(const graded_linalg::Module<Matrix>& module, const fs::path& path = {}) {
+    using Degree = typename Matrix::degree_type;
+    using AidaMatrix = graded_linalg::GridGradedSparseMatrix<typename Degree::value_type,
+        std::tuple_size<Degree>::value, graded_linalg::matrix_index_t<Matrix>>;
+    using AidaModule = graded_linalg::Module<AidaMatrix>;
+    Decomposition<AidaMatrix> result;
+    AidaModule working{AidaMatrix(module.presentation())};
     working.minimize(); // AIDA requires a minimal presentation.
     if (working.num_of_gens() != 0) {
         working.sort_compatibly();
-        aida::AIDA_functor<> decomposer;
+        aida::AIDA_functor<graded_linalg::matrix_index_t<Matrix>> decomposer;
         decomposer.config.sort = true;
         decomposer(working,result.blocks);
     }
@@ -99,16 +105,16 @@ Decomposition decompose(const Module& module, const fs::path& path = {}) {
             file << '\n' << block.get_type() << '\n';
             block.to_stream(file);
         }
-        aida::Module summand(static_cast<const aida::GradedMatrix&>(block));
+        AidaModule summand(static_cast<const AidaMatrix&>(block));
         summand.minimize();
         // Compare graded Betti signatures, not coefficient matrices or presumed
         // isomorphism classes. Minimal presentations can have different bases.
         std::ostringstream key;
         key << std::setprecision(17);
         for (auto sorted : {summand.presentation().real_row_degrees(), summand.presentation().real_col_degrees()}) {
-            std::sort(sorted.begin(),sorted.end(),graded_linalg::Degree_traits<aida::GridD>::lex_lambda());
+            std::sort(sorted.begin(),sorted.end(),graded_linalg::Degree_traits<Degree>::lex_lambda());
             key << '[';
-            for (const auto& d : sorted) key << '(' << d[0] << ',' << d[1] << ')';
+            for (const auto& d : sorted) key << format_epsilon(d, 17);
             key << ']';
         }
         ++result.signatures[key.str()];
@@ -118,7 +124,7 @@ Decomposition decompose(const Module& module, const fs::path& path = {}) {
 
 } // namespace
 
-void compare_decompositions(const Module& input, const Module& output, const fs::path& prefix) {
+void compare_decompositions(const CliModule& input, const CliModule& output, const fs::path& prefix) {
     const auto before_path=prefix.string()+"_input_decomposition.sccsum";
     const auto after_path=prefix.string()+"_output_decomposition.sccsum";
     std::cout << "Running AIDA on the input module...\n" << std::flush;

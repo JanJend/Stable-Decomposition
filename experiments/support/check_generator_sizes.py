@@ -23,8 +23,7 @@ def main():
             by_thread = []
             for threads in (1, 2):
                 command = [str(worker), str(fixture), "10", str(threads), "512"]
-                if not fast_i:
-                    command.append("--standard-i")
+                command.append("--fast-i" if fast_i else "--standard-i")
                 plain = subprocess.run(command, check=True, capture_output=True, text=True, timeout=30)
                 log = temporary / "trace.tsv"
                 log.write_text(subprocess.run([*command, "--generator-trace"], check=True,
@@ -84,7 +83,8 @@ def main():
                 writer.writerow(dict(family=family, dataset=family, target_points=640, n_points=n,
                                      homology=homology, seed=1, scc=str(fixture), scc_sha256=digest(fixture)))
         manifest_command = [sys.executable, "-B", str(HERE / "benchmark_generator_sizes.py"), "--manifest", str(manifest),
-                            "--worker", str(worker), "--output-dir", str(output), "--sizes", "640", "--percentages", "10"]
+                            "--worker", str(worker), "--output-dir", str(output), "--sizes", "640", "--percentages", "10",
+                            "--models", "torus_gauss", "gauss_clust", "immuno"]
         subprocess.run(manifest_command, check=True, capture_output=True, text=True, timeout=30)
         with (output / "results.csv").open() as stream:
             rows = list(csv.DictReader(stream))

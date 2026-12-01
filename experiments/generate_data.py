@@ -5,6 +5,7 @@ import csv
 import hashlib
 import json
 import math
+from itertools import combinations
 from pathlib import Path
 import subprocess
 import time
@@ -12,13 +13,20 @@ import time
 import numpy as np
 
 from support import DATA, ROOT, RUNTIME_SIZES, OPTIMIZATION_SIZES, LARGE_IMMUNE, input_lock
-SIZES = sorted(set(RUNTIME_SIZES + OPTIMIZATION_SIZES))
-FAMILIES = ["torus_gauss", "torus_uni", "gauss_clust", "S2", "immuno"]
-HOMOLOGY = {"torus_gauss": [1], "torus_uni": [1], "gauss_clust": [0], "S2": [2], "immuno": [1]}
+SIZES = sorted(set(RUNTIME_SIZES + OPTIMIZATION_SIZES + [5120, 10240, 20480, 40960, 81920, 102400]))
+# Append new families so archived family seeds stay unchanged.
+FAMILIES = ["torus_gauss", "torus_uni", "gauss_clust", "S2", "immuno", "gauss_clust5"]
+HOMOLOGY = {"torus_gauss": [1], "torus_uni": [1], "gauss_clust": [0], "S2": [2], "immuno": [1],
+            "gauss_clust5": [0]}
 # Fixed widths for the other families; tori use leave-one-out selection below.
-# Synthetic widths are in original units; immune widths are in scaled coordinates.
-KDE_BANDWIDTHS = {"gauss_clust": 0.2, "S2": 0.2, "immuno": 0.05}
+# Synthetic widths are in original units; small immune widths are in scaled coordinates.
+KDE_BANDWIDTHS = {"gauss_clust": 0.2, "gauss_clust5": 0.2, "S2": 0.2, "immuno": 0.05}
+# Original CSV units. Region 1 reproduces Figure 14's 35360 x 25553 presentation.
+HYPOXIC_BANDWIDTH = 120.0
 TORUS_BANDWIDTHS = np.geomspace(0.1, 2.0, 25)
+KDE_EXACT_LIMIT = 4096
+KDE_TREE_RTOL = 1e-6
+TORUS_CV_QUERIES = 1024
 IMMUNE_URL = "https://github.com/MultiparameterTDAHistology/SpatialPatterningOfImmuneCells.git"
 
 
@@ -51,10 +59,12 @@ def mixed_noise(rng, points, sigma=0.27, outlier_fraction=0.03, cauchy_scale=0.6
 def cluster_centers(rng, scales):
     """Randomize centers while keeping their three-sigma core balls disjoint."""
     anchors = np.asarray([[-2, 0, -0.75], [1.5, -1, 0.5], [1.5, 1.5, 1.5]])
+    if len(scales) == 5:
+        anchors = np.asarray([[-4, -3, -1], [4, -3, 1], [-4, 3, 1], [4, 3, -1], [0, 0, 4]])
     while True:
         centers = anchors + rng.normal(0, 0.75, anchors.shape)
         if all(np.linalg.norm(centers[i] - centers[j]) >= 3 * (scales[i] + scales[j])
-               for i, j in ((0, 1), (0, 2), (1, 2))):
+               for i, j in combinations(range(len(scales)), 2)):
             return centers
 
 
@@ -67,12 +77,16 @@ def synthetic(family, n, seed):
             count = max(1, round(0.1 * n))
             points[rng.choice(n, count, replace=False)] = rng.uniform([-3, -3, -1], [3, 3, 1], (count, 3))
         return points
-    if family not in ("gauss_clust", "S2"):
+    if family not in ("gauss_clust", "gauss_clust5", "S2"):
         raise ValueError(f"Unknown synthetic family: {family}")
     # Clusters and S2 share the exact Gaussian mixture and outlier model.
-    labels = rng.choice(3, n, p=[0.4, 0.35, 0.25])
-    scales = np.asarray([0.6, 0.8, 0.5])
-    if family == "gauss_clust":
+    if family == "gauss_clust5":
+        labels = rng.choice(5, n, p=[0.25, 0.225, 0.2, 0.175, 0.15])
+        scales = np.asarray([0.6, 0.8, 0.5, 0.65, 0.55])
+    else:
+        labels = rng.choice(3, n, p=[0.4, 0.35, 0.25])
+        scales = np.asarray([0.6, 0.8, 0.5])
+    if family.startswith("gauss_clust"):
         centers = cluster_centers(rng, scales)
         points = centers[labels]
     else:
@@ -129,7 +143,7 @@ def immune_samples(repo, sizes):
 
 
 def select_torus_bandwidth(points):
-    """Maximize mean leave-one-out Gaussian log density in original spatial units."""
+    """Maximize LOO log density; above 4096 points, evaluate 1024 fixed queries."""
     points = np.asarray(points, dtype=float)
     if points.ndim != 2 or points.shape[1] != 3 or len(points) < 2 or not np.isfinite(points).all():
         raise ValueError("Bandwidth selection needs at least two finite points in R3")
@@ -137,43 +151,61 @@ def select_torus_bandwidth(points):
     n, dimension = points.shape
     squared = np.sum(points * points, axis=1)
     scores = np.zeros(len(TORUS_BANDWIDTHS))
-    # ponytail: exact O(25*n^2) search, O(128*n) memory; use a tree if samples grow much larger.
-    for start in range(0, n, 128):
-        stop = min(start + 128, n)
-        distances = np.maximum(squared[start:stop, None] + squared[None, :]
-                               - 2 * points[start:stop] @ points.T, 0)
-        distances[np.arange(stop - start), np.arange(start, stop)] = np.inf
+    queries = (np.arange(n) if n <= KDE_EXACT_LIMIT else
+               np.sort(np.random.default_rng(0).choice(n, TORUS_CV_QUERIES, replace=False)))
+    # Each query still uses all other points; only the mean LOO score is sampled.
+    for start in range(0, len(queries), 128):
+        indices = queries[start:start + 128]
+        distances = np.maximum(squared[indices, None] + squared[None, :]
+                               - 2 * points[indices] @ points.T, 0)
+        distances[np.arange(len(indices)), indices] = np.inf
         for index, bandwidth in enumerate(TORUS_BANDWIDTHS):
             log_kernel = -distances / (2 * bandwidth ** 2)
             maximum = log_kernel.max(axis=1)
             # Stable log-sum-exp keeps isolated points meaningful at small widths.
             scores[index] += np.sum(maximum + np.log(np.exp(log_kernel - maximum[:, None]).sum(axis=1)))
-    scores = (scores / n - np.log(n - 1) - dimension / 2 * np.log(2 * np.pi)
+    scores = (scores / len(queries) - np.log(n - 1) - dimension / 2 * np.log(2 * np.pi)
               - dimension * np.log(TORUS_BANDWIDTHS))
     best = int(np.argmax(scores))
     return float(TORUS_BANDWIDTHS[best]), float(scores[best])
 
 
-def with_codensity(points, bandwidth, *, scaled_bandwidth=False):
-    # A common spatial scale makes the distance and [0,1] density axes comparable.
+def with_codensity(points, bandwidth, *, scaled_bandwidth=False,
+                   log_density=False, normalize_coordinates=True, kde_method="auto"):
+    """Append negative min-max normalized KDE (or log KDE) to the coordinates."""
     points = np.asarray(points, dtype=float)
     if (points.ndim != 2 or len(points) < 2 or not np.isfinite(points).all()
             or not math.isfinite(bandwidth) or bandwidth <= 0):
         raise ValueError("Expected finite points and a finite positive KDE bandwidth")
+    if kde_method not in ("auto", "exact", "tree"):
+        raise ValueError("KDE method must be auto, exact or tree")
     lower = points.min(axis=0)
     scale = float(np.ptp(points, axis=0).max())
     if scale <= 0:
         raise ValueError("Point cloud has zero extent")
-    points = (points - lower) / scale
+    if normalize_coordinates:
+        points = (points - lower) / scale
+    else:
+        scale, lower = 1.0, np.zeros(points.shape[1])
     n = len(points)
     bandwidth = float(bandwidth if scaled_bandwidth else bandwidth / scale)
-    squared = np.sum(points * points, axis=1)
-    density = np.empty(n)
-    # ponytail: exact O(n^2) Gaussian KDE, O(128*n) memory; use a tree if larger clouds demand it.
-    for start in range(0, n, 128):
-        block = points[start:start + 128]
-        distances = np.maximum(squared[start:start + 128, None] + squared[None, :] - 2 * block @ points.T, 0)
-        density[start:start + 128] = np.exp(-distances / (2 * bandwidth ** 2)).mean(axis=1)
+    if kde_method == "tree" or (kde_method == "auto" and n > KDE_EXACT_LIMIT):
+        from sklearn.neighbors import KernelDensity
+        estimator = KernelDensity(bandwidth=bandwidth, algorithm="ball_tree", atol=0, rtol=KDE_TREE_RTOL)
+        density = estimator.fit(points).score_samples(points)
+        if not log_density:
+            # The constant rescaling cancels in min-max normalization.
+            density = np.exp(density - density.max())
+    else:
+        squared = np.sum(points * points, axis=1)
+        density = np.empty(n)
+        for start in range(0, n, 128):
+            block = points[start:start + 128]
+            distances = np.maximum(squared[start:start + 128, None] + squared[None, :] - 2 * block @ points.T, 0)
+            density[start:start + 128] = np.exp(-distances / (2 * bandwidth ** 2)).mean(axis=1)
+        if log_density:
+            # Self-contributions keep every value positive.
+            density = np.log(density)
     extent = float(np.ptp(density))
     density = (density - density.min()) / extent if extent else np.zeros(n)
     return np.column_stack((points, -density)), scale, lower, bandwidth
@@ -195,11 +227,15 @@ def main():
     parser.add_argument("--seeds", "--seed", dest="seeds", type=int, nargs="+", default=[42, 43, 44],
                         help="RNG seeds; filenames use consecutive sample numbers starting at 1")
     parser.add_argument("--homology", type=int, nargs="+", help="Override defaults: H0 clusters, H2 S2, H1 tori and immune")
-    parser.add_argument("--bandwidth", type=float, help="Override automatic torus bandwidth or fixed family width (original units; scaled units for immune cells)")
+    parser.add_argument("--datasets", nargs="+", help="Generate only these dataset names, e.g. LargeHypoxicRegion")
+    parser.add_argument("--bandwidth", type=float, help="Override KDE bandwidth (original units; scaled units for small immune clouds)")
     parser.add_argument("--immune-repo", type=Path, default=ROOT.parent / "SpatialPatterningOfImmuneCells")
     parser.add_argument("--function-delaunay", type=Path, default=ROOT.parent / "function_delaunay/build/main")
     parser.add_argument("--output-dir", type=Path, default=DATA)
     parser.add_argument("--delaunay-timeout", type=float, default=1200)
+    parser.add_argument("--pointsets-only", action="store_true", help="Write coordinates and codensity without running Function-Delaunay")
+    parser.add_argument("--kde-method", choices=("auto", "exact", "tree"), default="auto",
+                        help="auto: exact through 4096 points, otherwise ball-tree KDE (scikit-learn, rtol=1e-6)")
     parser.add_argument("--force", action="store_true", help="Recompute even when point data and homology match")
     args = parser.parse_args()
     if (any(n < 6 for n in args.sizes) or any(seed < 0 for seed in args.seeds)
@@ -210,7 +246,7 @@ def main():
     if args.bandwidth is not None and (not math.isfinite(args.bandwidth) or args.bandwidth <= 0):
         parser.error("Bandwidth must be finite and positive")
     executable = args.function_delaunay.resolve()
-    if not executable.is_file():
+    if not args.pointsets_only and not executable.is_file():
         parser.error(f"Build function_delaunay first: missing {executable}")
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -237,17 +273,29 @@ def main():
                         seed = seed_numbers[rng_seed]
                         samples.append((family, n, f"{family}_{n}_{seed}", "synthetic",
                                         synthetic(family, n, rng_seed), seed, rng_seed))
+        if args.datasets:
+            missing = set(args.datasets) - {sample[2] for sample in samples}
+            if missing:
+                parser.error(f"Datasets not selected by --families/--sizes: {', '.join(sorted(missing))}")
+            samples = [sample for sample in samples if sample[2] in args.datasets]
         for family, target, name, source, points, seed, rng_seed in samples:
             loo_score = ""
+            hypoxic = family == "immuno" and name in LARGE_IMMUNE
             if args.bandwidth is not None:
                 bandwidth, bandwidth_method = args.bandwidth, "override"
             elif family.startswith("torus"):
                 bandwidth, loo_score = select_torus_bandwidth(points)
-                bandwidth_method = "loo_cv"
+                bandwidth_method = "loo_cv" if len(points) <= KDE_EXACT_LIMIT else "sampled_loo_cv"
                 print(f"{name}: selected KDE bandwidth {bandwidth:.6g} (original units)", flush=True)
+            elif hypoxic:
+                bandwidth, bandwidth_method = HYPOXIC_BANDWIDTH, "fixed"
             else:
                 bandwidth, bandwidth_method = KDE_BANDWIDTHS[family], "fixed"
-            data, scale, lower, bandwidth = with_codensity(points, bandwidth, scaled_bandwidth=family == "immuno")
+            kde_method = ("tree" if args.kde_method == "tree" or
+                          (args.kde_method == "auto" and len(points) > KDE_EXACT_LIMIT) else "exact")
+            data, scale, lower, bandwidth = with_codensity(
+                points, bandwidth, scaled_bandwidth=family == "immuno" and not hypoxic,
+                log_density=hypoxic, normalize_coordinates=not hypoxic, kde_method=kde_method)
             pointset = output / "point-sets" / family / f"{name}.txt"
             pointset.parent.mkdir(parents=True, exist_ok=True)
             np.savetxt(pointset, data, fmt="%.17g")
@@ -268,7 +316,12 @@ def main():
                            seed=seed if source == "synthetic" else "", rng_seed=rng_seed if source == "synthetic" else "",
                            spatial_scale=scale,
                            spatial_offset=json.dumps(lower.tolist()), kde_bandwidth=bandwidth,
+                           spatial_units="original" if hypoxic else "normalized",
+                           density_transform="log" if hypoxic else "linear",
                            kde_bandwidth_method=bandwidth_method, kde_bandwidth_loo_score=loo_score,
+                           kde_bandwidth_loo_queries=(min(len(points), TORUS_CV_QUERIES) if bandwidth_method == "sampled_loo_cv"
+                                                      else len(points) if bandwidth_method == "loo_cv" else ""),
+                           kde_method=kde_method, kde_tree_rtol=KDE_TREE_RTOL if kde_method == "tree" else "",
                            pointset=relative_pointset, pointset_sha256=digest,
                            scc=relative, scc_sha256="", delaunay_seconds="", generation_status="ok", error="")
                 old = previous.get(relative, {})
@@ -277,7 +330,7 @@ def main():
                         and hashlib.sha256(scc.read_bytes()).hexdigest() == old.get("scc_sha256")):
                     row["scc_sha256"] = old["scc_sha256"]
                     row["delaunay_seconds"] = old["delaunay_seconds"]
-                else:
+                elif not args.pointsets_only:
                     start = time.perf_counter()
                     try:
                         result = subprocess.run([str(executable), "--minpres", str(degree), "--no-delaunay-compare",
@@ -295,11 +348,13 @@ def main():
                     row["delaunay_seconds"] = time.perf_counter() - start
                     if row["generation_status"] != "ok":
                         scc.unlink(missing_ok=True)
+                else:
+                    row["generation_status"] = "pointset_only"
                 rows = [item for item in rows if item["scc"] != relative] + [row]
                 write_manifest(manifest, rows)
                 print(f"{family}: n={len(points)} H{degree} {row['generation_status']} -> {relative}", flush=True)
         print(f"Manifest: {manifest}")
-        return int(any(row["generation_status"] != "ok" for row in rows))
+        return int(any(row["generation_status"] not in ("ok", "pointset_only") for row in rows))
 
 
 if __name__ == "__main__":

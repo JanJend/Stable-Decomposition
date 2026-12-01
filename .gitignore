@@ -2,7 +2,9 @@ build/
 .cmake
 .vscode
 .cache
-/explanations/
+/explanations/*
+!/explanations/benchmark_optimizations.tex
+!/explanations/composition_current_defaults.tex
 
 # Generated datasets, plots, benchmark reports, and scratch files.
 /experiments/data/
@@ -11,6 +13,9 @@ build/
 /output/
 /tmp/
 /pruning-cli-fixtures/
+# Generated before/pruned/after galleries, logs, and summaries.
+/test_presentations/*_top*_pruning_*/
+/test_presentations/*_largest_hilbert.png
 hilbert_functions/
 __pycache__/
 *.py[cod]

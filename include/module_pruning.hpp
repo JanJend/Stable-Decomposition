@@ -17,6 +17,7 @@
 #include <grlina/matrices/grid.hpp>
 #include <grlina/matrices/coord.hpp>
 #include <cmath>
+#include <atomic>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -55,14 +56,26 @@ inline constexpr bool editable_conversion_required =
 template <class Storage, class Matrix>
 auto convert_matrix_storage(const Matrix& matrix) {
     using Index = graded_linalg::matrix_index_t<Matrix>;
-    using Result = graded_linalg::R2GradedSparseMatrix<Index, Storage>;
+    using Degree = typename Matrix::degree_type;
+    using Scalar = typename Degree::value_type;
+    constexpr auto dimension = std::tuple_size<Degree>::value;
+    using Result = std::conditional_t<graded_linalg::matrix_grid_backed_v<Matrix>,
+        graded_linalg::GridGradedSparseMatrix<Scalar, dimension, Index, Storage>,
+        std::conditional_t<std::is_same_v<Matrix,
+            graded_linalg::R2GradedSparseMatrix<Index, graded_linalg::matrix_storage_t<Matrix>>>,
+            graded_linalg::R2GradedSparseMatrix<Index, Storage>,
+            graded_linalg::CoordGradedSparseMatrix<Scalar, dimension, Index, void, Storage>>>;
     graded_linalg::array<Index> columns;
     columns.reserve(matrix.get_num_cols());
     for (Index i = 0; i < matrix.get_num_cols(); ++i)
         columns.push_back(matrix.get_col(i));
-    Result result(matrix.get_num_cols(), matrix.get_num_rows(), columns,
-                  matrix.col_degrees, matrix.row_degrees);
+    Result result(matrix.get_num_cols(), matrix.get_num_rows());
+    result.assign_data(columns);
+    result.col_degrees = matrix.col_degrees;
+    result.row_degrees = matrix.row_degrees;
+    if constexpr (graded_linalg::matrix_grid_backed_v<Matrix>) result.grid_ = matrix.grid_;
     result.compatibly_sorted = matrix.compatibly_sorted;
+    result.is_identity = matrix.is_identity;
     return result;
 }
 
@@ -102,30 +115,50 @@ prepare_pruning_pair(const graded_linalg::Module<Matrix>& X,
     std::pair<PruningCoefficients, PruningCoefficients> families;
     {
         PruningTimer timer(profile, &PruningProfile::basis);
-        families = timed_with_progress(options.full_end_space ? "End_d" : "End_d/0", [&] {
+        families = timed_with_progress(!options.thm32 ? "End_d" : "End_d/0", [&] {
             if (options.composition_enabled())
                 return pruning_composition_coefficients(eta_X, eps_vec, options.hom_algorithm, profile,
-                    options.full_end_space, options.composition_budget, options.single_solve_quotient);
+                    !options.thm32, options.composition_budget, options.q_direct, options.threads);
 
             auto source = eta_X.domain()->presentation();
             source.compute_rows_forward();
-            PruningCoefficients quotient_basis;
-            if (options.full_end_space) {
-                quotient_basis = graded_linalg::hom_space_coefficients(source, eta_X.target()->presentation(), options.hom_algorithm);
-            } else if (options.single_solve_quotient) {
-                quotient_basis = graded_linalg::End_d_0_coefficients(eta_X, options.hom_algorithm).quotient;
-            } else {
-                const auto end = graded_linalg::hom_space_coefficients(source, source, options.hom_algorithm);
-                auto quotient = graded_linalg::End_d_0_coefficients(eta_X, end, options.hom_algorithm);
-                quotient_basis = std::move(quotient.quotient);
-            }
+            // The direct A-1/2 quotient needs no separate End_0 basis. Only
+            // the older two-solve control needs E when composition is off.
+            const bool two_solve = options.thm32 && !options.q_direct;
+            auto solve_end = [&](int workers) {
+                return measure(profile, &PruningProfile::end0, [&] {
+                    return graded_linalg::hom_space_coefficients(source, source, options.hom_algorithm, false, workers);
+                });
+            };
+            auto pending = two_solve && options.threads > 1 ? std::async(std::launch::async, [&] {
+                return solve_end(options.threads / 2);
+            }) : std::future<PruningCoefficients>{};
+            auto end = two_solve && !pending.valid() ? solve_end(1) : PruningCoefficients(0, 0);
+            auto quotient = measure(profile, &PruningProfile::hom_quotient, [&] {
+                if (!options.thm32)
+                    return graded_linalg::EndQuotientCoefficients<PruningCoefficients>{
+                        graded_linalg::hom_space_coefficients(source, eta_X.target()->presentation(), options.hom_algorithm, false, options.threads),
+                        PruningCoefficients(0, 0)};
+                if (options.q_direct)
+                    return graded_linalg::End_d_0_coefficients(eta_X, options.hom_algorithm, options.threads);
+                auto H = graded_linalg::hom_space_coefficients(source, eta_X.target()->presentation(),
+                    options.hom_algorithm, false, options.threads - options.threads / 2);
+                if (pending.valid()) end = pending.get();
+                auto W = end;
+                graded_linalg::MapCoefficientContext<Matrix>(source, eta_X.target()->presentation(), options.threads)
+                    .normalize(W, options.threads);
+                graded_linalg::reduce_quotient_in_place(W, H, options.threads);
+                return graded_linalg::EndQuotientCoefficients<PruningCoefficients>{std::move(H), std::move(W)};
+            });
             if (profile) {
-                profile->original_maps = quotient_basis.get_num_cols();
-                profile->quotient_dimension = options.full_end_space ? 0 : quotient_basis.get_num_cols();
-                profile->end_dimension = 0;
-                profile->i_maps = profile->k_maps = quotient_basis.get_num_cols();
+                profile->original_maps = quotient.quotient.get_num_cols();
+                profile->quotient_dimension = !options.thm32 ? 0 : quotient.quotient.get_num_cols();
+                profile->end_dimension = end.get_num_cols();
+                profile->shift_image_dimension = quotient.subspace.get_num_cols();
+                profile->hom_dimension = quotient.quotient.get_num_cols() + quotient.subspace.get_num_cols();
+                profile->i_maps = profile->k_maps = quotient.quotient.get_num_cols();
             }
-            return std::make_pair(std::move(quotient_basis), PruningCoefficients(0, 0));
+            return std::make_pair(std::move(quotient.quotient), PruningCoefficients(0, 0));
         });
     }
 
@@ -135,6 +168,15 @@ prepare_pruning_pair(const graded_linalg::Module<Matrix>& X,
     return {std::move(eta_X), std::move(maps.first), std::move(maps.second)};
 }
 
+// Snapshot the budget before launching a parallel stage. Only the owning phase
+// updates its profile field; donating workers changes just the shared atomic.
+inline int pruning_available_threads(int initial, const std::atomic<int>* budget,
+                                    PruningProfile* profile, int PruningProfile::* maximum) {
+    const int threads = budget ? budget->load(std::memory_order_relaxed) : initial;
+    if (profile) profile->*maximum = std::max(profile->*maximum, threads);
+    return threads;
+}
+
 /** Shrink I by repeated intersections until a full pass leaves it unchanged. */
 template <typename Matrix, class MapFamily>
 std::pair<graded_linalg::Submodule<Matrix>, int>
@@ -142,25 +184,23 @@ compute_pruning_i(const graded_linalg::Homomorphism<Matrix>& eta_X,
                   const MapFamily& B_I,
                   PruningProfile* profile,
                   const PruningOptions& options, bool progress = true,
-                  std::ostream* restriction_trace = nullptr, bool time_steps = false) {
+                  std::ostream* restriction_trace = nullptr, bool time_steps = false,
+                  const std::atomic<int>* thread_budget = nullptr) {
     using Submodule = graded_linalg::Submodule<Matrix>;
     using Hom = graded_linalg::Homomorphism<Matrix>;
     if (options.threads < 1) throw std::invalid_argument("Thread count must be positive");
-    if (options.parallel_i && options.update_i_target)
-        throw std::invalid_argument("Parallel I requires a fixed target per pass");
+    auto available_threads = [&] {
+        return pruning_available_threads(options.threads, thread_budget, profile,
+                                         &PruningProfile::i_thread_budget_max);
+    };
     Submodule I = eta_X.domain()->whole_submodule();
     int iteration_I = 0;
     record_pruning_generators(profile, "I", "initial", 0, 0, I.num_of_gens());
     PruningTimer phase(profile, &PruningProfile::i_phase);
     auto shifted_image = [&] {
-        auto image = measure(profile, &PruningProfile::i_shift, [&] {
+        return measure(profile, &PruningProfile::i_shift, [&] {
             return eta_X.image(I, false);
         });
-        if (options.minimize_i_target)
-            measure(profile, &PruningProfile::i_target_reduce, [&] {
-                image.minimize_generators(true, true);
-            });
-        return image;
     };
     for (;;) {
         std::size_t counter = 0;
@@ -169,39 +209,40 @@ compute_pruning_i(const graded_linalg::Homomorphism<Matrix>& eta_X,
             ++profile->i_iterations;
         const Submodule I_ = I;
         auto J = shifted_image();
-        record_pruning_generators(profile, "J", options.minimize_i_target ? "reduced" : "raw",
+        record_pruning_generators(profile, "J", "raw",
                                   iteration_I, 0, J.num_of_gens());
         std::optional<Matrix> target_generators;
         auto prepare_target = [&] {
             target_generators = measure(profile, &PruningProfile::i_target_prepare, [&] {
                 auto combined = eta_X.target()->presentation();
                 combined.append_matrix(J.generator_map().generator_lift());
-                if (options.reuse_target_reductions)
+                if (options.i_target_reuse)
                     return pruning_reduce_target(std::move(combined));
                 return combined;
             });
         };
-        if ((options.adaptive_restriction || options.reuse_target_reductions) && !B_I.empty())
+        if ((options.restrict_maps || options.i_target_reuse) && !B_I.empty())
             prepare_target();
         std::vector<std::size_t> selected_I;
         PruningTiming restriction_timing;
-        if (options.adaptive_restriction) {
+        if (options.restrict_maps) {
             selected_I = measure(profile, &PruningProfile::i_adaptive_restriction, [&] {
-                PruningTimer timer(time_steps ? &restriction_timing : nullptr);
+                PruningTimer timer(time_steps || (profile && profile->trace_restriction) ? &restriction_timing : nullptr);
                 if (B_I.empty()) return std::vector<std::size_t>{};
                 // Select using the pass-start I and J in both update modes.
                 // Skipped constraints are reconsidered next pass; at convergence
                 // I and J did not change, so this family certifies every constraint.
-                return pruning_adaptive_restriction(B_I, I_.generator_map().generator_lift(), *target_generators, options.threads);
+                return pruning_adaptive_restriction(B_I, I_.generator_map().generator_lift(),
+                    *target_generators, available_threads(), thread_budget);
             });
-            if (profile) {
-                profile->i_restriction_candidates += B_I.size();
-                profile->i_restriction_kept += selected_I.size();
-                profile->i_restriction_max = std::max(profile->i_restriction_max, selected_I.size());
-            }
         } else {
             selected_I.resize(B_I.size());
             std::iota(selected_I.begin(), selected_I.end(), std::size_t(0));
+        }
+        if (profile) {
+            profile->i_restriction_candidates += B_I.size();
+            profile->i_restriction_kept += selected_I.size();
+            profile->i_restriction_max = std::max(profile->i_restriction_max, selected_I.size());
         }
         if (restriction_trace) {
             *restriction_trace << "restriction\tI\t" << iteration_I << '\t'
@@ -209,37 +250,69 @@ compute_pruning_i(const graded_linalg::Homomorphism<Matrix>& eta_X,
             if (time_steps) *restriction_trace << '\t' << restriction_timing.seconds;
             *restriction_trace << '\n' << std::flush;
         }
-        auto apply_constraint = [&](Submodule& current, std::size_t map_index, PruningProfile* timing) {
-            const Hom& f = B_I[map_index];
-            // If i generates I, I intersect f^-1(J) = i((f*i)^-1(J)).
-            // Work on the free generator basis; no presentation of I is needed.
-            auto restricted = measure(timing, &PruningProfile::i_image, [&] {
-                return f.generator_lift() * current.generator_map().generator_lift();
-            });
-            auto inverse = measure(timing, &PruningProfile::i_preimage, [&] {
-                if (options.reuse_target_reductions)
-                    return pruning_preimage_with_target(restricted, *target_generators,
-                        options.projected_preimages);
-                return graded_linalg::inverse_image_generators(
-                    restricted, f.target()->presentation(),
-                    J.generator_map().generator_lift(), options.projected_preimages,
-                    true);
-            });
-            auto next_I = measure(timing, &PruningProfile::i_image, [&] {
-                return Submodule(current.parent(), current.generator_map().generator_lift() * inverse);
-            });
-            record_pruning_generators(timing, "I", "raw", iteration_I, map_index + 1, next_I.num_of_gens());
+        if (profile && profile->trace_restriction)
+            profile->trace_restriction("I", iteration_I, B_I.size(), selected_I.size(), restriction_timing.seconds);
+        auto finish_reduction = [&](Submodule& current, PruningProfile* timing, bool& pending) {
+            if (!pending) return;
             measure(timing, &PruningProfile::i_reduce, [&] {
-                next_I.minimize_generators(true, true);
+                current.minimize_generators(false, true);
             });
-            const bool changed = options.update_i_target && !pruning_same_generators(
+            pending = false;
+            record_pruning_generators(timing, "I", "reduced", iteration_I, 0, current.num_of_gens());
+        };
+        auto apply_constraint = [&](Submodule& current, std::size_t map_index, PruningProfile* timing,
+                                    std::size_t& reduced_size, bool& pending) {
+            decltype(auto) f = measure(timing, &PruningProfile::i_map_lifts,
+                [&]() -> decltype(auto) { return B_I[map_index]; });
+            // IPreInt uses G((fG)^-1(J)); the off path forms f^-1(J) in X,
+            // minimizes that ambient preimage, then intersects it with I.
+            auto next_I = [&] {
+                auto map = measure(timing, &PruningProfile::i_image, [&] {
+                    return options.i_pre_int
+                        ? f.generator_lift() * current.generator_map().generator_lift()
+                        : f.generator_lift();
+                });
+                auto inverse = measure(timing, &PruningProfile::i_preimage, [&] {
+                    if (options.i_target_reuse)
+                        return pruning_preimage_with_target(map, *target_generators, options.proj_solve);
+                    return graded_linalg::inverse_image_generators(map, f.target()->presentation(),
+                        J.generator_map().generator_lift(), options.proj_solve, true);
+                });
+                if (options.i_pre_int)
+                    return measure(timing, &PruningProfile::i_image, [&] {
+                        return Submodule(current.parent(), current.generator_map().generator_lift() * inverse);
+                    });
+                Submodule ambient(current.parent(), std::move(inverse));
+                return measure(timing, &PruningProfile::i_intersection, [&] {
+                    ambient.minimize_generators(true, true);
+                    return current.intersection(ambient, false, options.proj_solve, true);
+                });
+            }();
+            record_pruning_generators(timing, "I", "raw", iteration_I, map_index + 1, next_I.num_of_gens());
+            if (options.i_reduce_batch) {
+                measure(timing, &PruningProfile::i_cleanup, [&] { next_I.reduce_generators_lazy(); });
+                pending = true;
+                // Redundant generators are valid for the next preimage solve.
+                // Bound their growth relative to this worker's last exact cleanup.
+                if (next_I.num_of_gens() >= 2 * std::max<std::size_t>(1, reduced_size)) {
+                    finish_reduction(next_I, timing, pending);
+                    reduced_size = next_I.num_of_gens();
+                }
+            } else {
+                measure(timing, &PruningProfile::i_reduce, [&] {
+                    next_I.minimize_generators(true, true);
+                });
+            }
+            const bool changed = options.i_fast && !pruning_same_generators(
                 current.generator_map().generator_lift(), next_I.generator_map().generator_lift());
             current = std::move(next_I);
-            record_pruning_generators(timing, "I", "reduced", iteration_I, map_index + 1, current.num_of_gens());
+            record_pruning_generators(timing, "I", pending ? "cleaned" : "reduced",
+                                      iteration_I, map_index + 1, current.num_of_gens());
             return changed;
         };
-        if (options.parallel_i && options.threads > 1 && selected_I.size() > 1) {
-            const auto workers = std::min(selected_I.size(), static_cast<std::size_t>(options.threads));
+        const int threads = available_threads();
+        if (!options.i_fast && threads > 1 && selected_I.size() > 1) {
+            const auto workers = std::min(selected_I.size(), static_cast<std::size_t>(threads));
             std::vector<Submodule> partial(workers, I_);
             std::vector<PruningProfile> timings(workers);
             for (auto& timing : timings) if (profile) {
@@ -248,15 +321,22 @@ compute_pruning_i(const graded_linalg::Homomorphism<Matrix>& eta_X,
             }
             // Fixed J makes each group independent. Each worker shrinks its own
             // copy of pass-start I; intersection enforces every group's constraints.
-            graded_linalg::parallel_for(workers, options.threads, [&](std::size_t worker) {
+            graded_linalg::parallel_for(workers, threads, [&](std::size_t worker) {
                 const auto begin = selected_I.size() * worker / workers;
                 const auto end = selected_I.size() * (worker + 1) / workers;
+                std::size_t reduced_size = partial[worker].num_of_gens();
+                bool pending = false;
                 for (auto j = begin; j < end; ++j)
-                    apply_constraint(partial[worker], selected_I[j], profile ? &timings[worker] : nullptr);
+                    apply_constraint(partial[worker], selected_I[j], profile ? &timings[worker] : nullptr,
+                                     reduced_size, pending);
+                finish_reduction(partial[worker], profile ? &timings[worker] : nullptr, pending);
             });
             // Merge statistics after joining: timer counters are never shared by workers.
             if (profile) for (const auto& timing : timings)
-                for (auto field : {&PruningProfile::i_image, &PruningProfile::i_preimage, &PruningProfile::i_reduce}) {
+                for (auto field : {&PruningProfile::i_image, &PruningProfile::i_preimage,
+                                   &PruningProfile::i_intersection,
+                                   &PruningProfile::i_reduce, &PruningProfile::i_cleanup,
+                                   &PruningProfile::i_map_lifts}) {
                     (profile->*field).calls += (timing.*field).calls;
                     (profile->*field).seconds += (timing.*field).seconds;
                 }
@@ -265,24 +345,29 @@ compute_pruning_i(const graded_linalg::Homomorphism<Matrix>& eta_X,
                 if (pruning_same_generators(I.generator_map().generator_lift(),
                                            partial[worker].generator_map().generator_lift())) continue;
                 I = measure(profile, &PruningProfile::i_intersection, [&] {
-                    return I.intersection(partial[worker], true, options.projected_preimages, true);
+                    auto merged = I.intersection(partial[worker], false, options.proj_solve, true);
+                    measure(profile, &PruningProfile::i_merge_reduce, [&] { merged.minimize_generators(true, true); });
+                    return merged;
                 });
             }
         } else {
             bool target_changed = false;
+            std::size_t reduced_size = I.num_of_gens();
+            bool pending = false;
             for (auto map_index : selected_I) {
                 ++counter;
                 if (progress && (counter == 1 ||
                     counter * 100 / selected_I.size() != (counter - 1) * 100 / selected_I.size()))
                     print_progress(iteration_I, counter, selected_I.size());
-                if (options.update_i_target && target_changed) {
+                if (options.i_fast && target_changed) {
                     J = shifted_image();
-                    record_pruning_generators(profile, "J", options.minimize_i_target ? "reduced" : "raw",
+                    record_pruning_generators(profile, "J", "raw",
                                               iteration_I, map_index + 1, J.num_of_gens());
-                    if (options.reuse_target_reductions) prepare_target();
+                    if (options.i_target_reuse) prepare_target();
                 }
-                target_changed = apply_constraint(I, map_index, profile);
+                target_changed = apply_constraint(I, map_index, profile, reduced_size, pending);
             }
+            finish_reduction(I, profile, pending);
         }
         record_pruning_generators(profile, "I", "pass_end", iteration_I, 0, I.num_of_gens());
         if (progress) std::cout << std::endl;
@@ -303,10 +388,19 @@ compute_pruning_k(const graded_linalg::Homomorphism<Matrix>& eta_X,
                   const MapFamily& B_K,
                   PruningProfile* profile,
                   const PruningOptions& options, bool progress = true,
-                  std::ostream* restriction_trace = nullptr, bool time_steps = false) {
+                  std::ostream* restriction_trace = nullptr, bool time_steps = false,
+                  const std::atomic<int>* thread_budget = nullptr) {
     using Submodule = graded_linalg::Submodule<Matrix>;
     using Hom = graded_linalg::Homomorphism<Matrix>;
     if (options.threads < 1) throw std::invalid_argument("Thread count must be positive");
+    if (options.k_selection != "auto" && options.k_selection != "always" && options.k_selection != "never")
+        throw std::invalid_argument("K selection must be auto, always, or never");
+    const bool automatic_selection = options.k_selection == "auto";
+    bool select_maps = options.restrict_maps && options.k_selection != "never";
+    auto available_threads = [&] {
+        return pruning_available_threads(options.threads, thread_budget, profile,
+                                         &PruningProfile::k_thread_budget_max);
+    };
     Submodule K = eta_X.domain()->zero_submodule();
     int iteration_K = 0;
     record_pruning_generators(profile, "K", "initial", 0, 0, K.num_of_gens());
@@ -319,26 +413,33 @@ compute_pruning_k(const graded_linalg::Homomorphism<Matrix>& eta_X,
             ++profile->k_iterations;
         const Submodule K_ = K;
         auto L = measure(profile, &PruningProfile::k_image, [&] {
-            return eta_X.image(K, true, true);
+            return measure(profile, &PruningProfile::k_shift, [&] {
+                auto image = eta_X.image(K, false, true);
+                measure(profile, &PruningProfile::k_shift_reduce, [&] { image.minimize_generators(true, true); });
+                return image;
+            });
         });
         record_pruning_generators(profile, "L", "reduced", iteration_K, 0, L.num_of_gens());
         std::vector<std::size_t> selected_K;
         PruningTiming restriction_timing;
-        if (options.adaptive_restriction) {
+        if (select_maps) {
             selected_K = measure(profile, &PruningProfile::k_adaptive_restriction, [&] {
-                PruningTimer timer(time_steps ? &restriction_timing : nullptr);
+                PruningTimer timer(automatic_selection || time_steps || (profile && profile->trace_restriction) ? &restriction_timing : nullptr);
                 auto target = eta_X.target()->presentation();
                 target.append_matrix(L.generator_map().generator_lift());
-                return pruning_adaptive_restriction(B_K, K.generator_map().generator_lift(), target, options.threads);
+                return pruning_adaptive_restriction(B_K, K.generator_map().generator_lift(),
+                    target, available_threads(), thread_budget);
             });
-            if (profile) {
-                profile->k_restriction_candidates += B_K.size();
-                profile->k_restriction_kept += selected_K.size();
-                profile->k_restriction_max = std::max(profile->k_restriction_max, selected_K.size());
-            }
         } else {
             selected_K.resize(B_K.size());
             std::iota(selected_K.begin(), selected_K.end(), std::size_t(0));
+        }
+        // Count the family actually visited, including full-family passes after
+        // automatic selection stops. Timers still count only selector work.
+        if (profile) {
+            profile->k_restriction_candidates += B_K.size();
+            profile->k_restriction_kept += selected_K.size();
+            profile->k_restriction_max = std::max(profile->k_restriction_max, selected_K.size());
         }
         if (restriction_trace) {
             *restriction_trace << "restriction\tK\t" << iteration_K << '\t'
@@ -346,13 +447,18 @@ compute_pruning_k(const graded_linalg::Homomorphism<Matrix>& eta_X,
             if (time_steps) *restriction_trace << '\t' << restriction_timing.seconds;
             *restriction_trace << '\n' << std::flush;
         }
+        if (profile && profile->trace_restriction)
+            profile->trace_restriction("K", iteration_K, B_K.size(), selected_K.size(), restriction_timing.seconds);
         // K and its initial image stay fixed. Each worker accumulates its own
         // image sum, keeping the existing bounded reductions within each group.
         auto accumulate_images = [&](Submodule& sum, std::size_t begin, std::size_t end,
                                      PruningProfile* timing, bool show_progress) {
-            int pending = 0;
-            auto accumulated = options.amortize_reductions
+            std::size_t pending = 0;
+            const bool batched = options.k_filter || options.k_batch;
+            auto accumulated = batched
                 ? sum.generator_map().generator_lift() : Matrix{};
+            PruningImageColumns<Matrix> columns;
+            if (options.k_filter) columns.seed(accumulated);
             std::size_t current_map = 0;
             auto flush = [&] {
                 sum = Submodule(sum.parent(), std::move(accumulated));
@@ -361,6 +467,9 @@ compute_pruning_k(const graded_linalg::Homomorphism<Matrix>& eta_X,
                 });
                 record_pruning_generators(timing, "L", "reduced", iteration_K, current_map, sum.num_of_gens());
                 accumulated = sum.generator_map().generator_lift();
+                // The sum only grows within this pass, so old cache entries
+                // remain valid after minimization; also index its new vectors.
+                if (options.k_filter) columns.seed(accumulated);
                 pending = 0;
             };
             for (auto j = begin; j < end; ++j) {
@@ -372,65 +481,96 @@ compute_pruning_k(const graded_linalg::Homomorphism<Matrix>& eta_X,
                                         (counter - 1) * 100 / selected_K.size())
                         print_progress(iteration_K, counter, selected_K.size());
                 }
-                if (options.amortize_reductions && K.num_of_gens() == 0) continue;
-                const Hom& f = B_K[map_index];
+                if (batched && K.num_of_gens() == 0) continue;
+                decltype(auto) f = measure(timing, &PruningProfile::k_map_lifts,
+                    [&]() -> decltype(auto) { return B_K[map_index]; });
                 auto image = measure(timing, &PruningProfile::k_image, [&] {
                     return f.image(K, false, true);
                 });
-                if (options.amortize_reductions) {
+                if (batched) {
                     measure(timing, &PruningProfile::k_sum, [&] {
-                        accumulated.append_matrix(image.generator_map().generator_lift());
+                        if (options.k_filter)
+                            pending += columns.append(image.generator_map().generator_lift(), accumulated, timing);
+                        else {
+                            accumulated.append_matrix(image.generator_map().generator_lift());
+                            ++pending;
+                        }
                     });
                     record_pruning_generators(timing, "L", "raw", iteration_K, map_index + 1, accumulated.get_num_cols());
-                    // ponytail: at most 16 images per worker between reductions;
-                    // enlarge batches only if repeated reduction remains dominant.
-                    if (++pending == 16) flush();
+                    // Filtered mode budgets new columns, not mostly empty maps.
+                    // Check after each image; one image can exceed the budget.
+                    if (pending >= (options.k_filter ? 256u : 16u)) flush();
                 } else {
                     sum = measure(timing, &PruningProfile::k_sum, [&] {
-                        return sum.sum(image, true);
+                        auto result = sum.sum(image, true, false);
+                        measure(timing, &PruningProfile::k_sum_reduce, [&] { result.minimize_generators(true, true); });
+                        return result;
                     });
                     record_pruning_generators(timing, "L", "reduced", iteration_K, map_index + 1, sum.num_of_gens());
                 }
             }
-            if (options.amortize_reductions && pending) flush();
+            if (batched && pending) flush();
         };
-        if (options.parallel_k && options.threads > 1 && selected_K.size() > 1 && K.num_of_gens() > 0) {
-            const auto workers = std::min(selected_K.size(), static_cast<std::size_t>(options.threads));
-            std::vector<Submodule> partial(workers, L);
-            std::vector<PruningProfile> timings(workers);
-            for (auto& timing : timings) if (profile) {
-                timing.trace_step = profile->trace_step;
-                timing.trace_generators = profile->trace_generators;
-            }
-            graded_linalg::parallel_for(workers, options.threads, [&](std::size_t worker) {
-                accumulate_images(partial[worker], selected_K.size() * worker / workers,
-                    selected_K.size() * (worker + 1) / workers,
-                    profile ? &timings[worker] : nullptr, false);
-            });
-            if (profile) for (const auto& timing : timings)
-                for (auto field : {&PruningProfile::k_image, &PruningProfile::k_sum, &PruningProfile::k_reduce}) {
-                    (profile->*field).calls += (timing.*field).calls;
-                    (profile->*field).seconds += (timing.*field).seconds;
+        PruningTiming update_timing;
+        measure(profile, &PruningProfile::k_updates, [&] {
+            PruningTimer timer(automatic_selection ? &update_timing : nullptr);
+            const int threads = available_threads();
+            if (threads > 1 && selected_K.size() > 1 && K.num_of_gens() > 0) {
+                const auto workers = std::min(selected_K.size(), static_cast<std::size_t>(threads));
+                std::vector<Submodule> partial(workers, L);
+                std::vector<PruningProfile> timings(workers);
+                for (auto& timing : timings) if (profile) {
+                    timing.trace_step = profile->trace_step;
+                    timing.trace_generators = profile->trace_generators;
                 }
-            L = std::move(partial.front());
-            for (std::size_t worker = 1; worker < workers; ++worker) {
-                if (pruning_same_generators(L.generator_map().generator_lift(),
-                                           partial[worker].generator_map().generator_lift())) continue;
-                // Fold reduced sums one at a time instead of storing one huge concatenation.
-                L = measure(profile, &PruningProfile::k_merge, [&] {
-                    return L.sum(partial[worker], true);
+                graded_linalg::parallel_for(workers, threads, [&](std::size_t worker) {
+                    accumulate_images(partial[worker], selected_K.size() * worker / workers,
+                        selected_K.size() * (worker + 1) / workers,
+                        profile ? &timings[worker] : nullptr, false);
                 });
-                record_pruning_generators(profile, "L", "reduced", iteration_K, 0, L.num_of_gens());
+                if (profile) for (const auto& timing : timings) {
+                    for (auto field : {&PruningProfile::k_image, &PruningProfile::k_sum, &PruningProfile::k_reduce,
+                                       &PruningProfile::k_map_lifts, &PruningProfile::k_sum_reduce}) {
+                        (profile->*field).calls += (timing.*field).calls;
+                        (profile->*field).seconds += (timing.*field).seconds;
+                    }
+                    for (auto field : {&PruningProfile::k_image_columns, &PruningProfile::k_zero_columns,
+                                       &PruningProfile::k_duplicate_columns, &PruningProfile::k_retained_columns})
+                        profile->*field += timing.*field;
+                }
+                L = std::move(partial.front());
+                for (std::size_t worker = 1; worker < workers; ++worker) {
+                    if (pruning_same_generators(L.generator_map().generator_lift(),
+                                               partial[worker].generator_map().generator_lift())) continue;
+                    // Fold reduced sums one at a time instead of storing one huge concatenation.
+                    L = measure(profile, &PruningProfile::k_merge, [&] {
+                        auto merged = L.sum(partial[worker], true, false);
+                        measure(profile, &PruningProfile::k_merge_reduce, [&] { merged.minimize_generators(true, true); });
+                        return merged;
+                    });
+                    record_pruning_generators(profile, "L", "reduced", iteration_K, 0, L.num_of_gens());
+                }
+            } else {
+                accumulate_images(L, 0, selected_K.size(), profile, progress);
             }
-        } else {
-            accumulate_images(L, 0, selected_K.size(), profile, progress);
+        });
+        // Compare selector cost with avoided image/sum work at the observed
+        // per-map rate. This is a performance heuristic, never an algebraic skip.
+        // Ignore K=0 and a fully redundant family: neither measures update cost.
+        if (automatic_selection && select_maps && K.num_of_gens() > 0 && !selected_K.empty()) {
+            const double avoided = update_timing.seconds *
+                (B_K.size() - selected_K.size()) / selected_K.size();
+            if (restriction_timing.seconds > avoided) {
+                select_maps = false;
+                if (profile) profile->k_selection_disabled_after_pass = iteration_K;
+            }
         }
         // This implementation takes the preimage under eta_X rather than eta_I.
         // Consequently, K is represented as a submodule of X throughout the loop.
         K = measure(profile, &PruningProfile::k_preimage, [&] {
-            auto result = eta_X.preimage(L, false, options.projected_preimages, true);
+            auto result = eta_X.preimage(L, false, options.proj_solve, true);
             record_pruning_generators(profile, "K", "raw", iteration_K, 0, result.num_of_gens());
-            result.minimize_generators(true, true);
+            measure(profile, &PruningProfile::k_preimage_reduce, [&] { result.minimize_generators(true, true); });
             record_pruning_generators(profile, "K", "reduced", iteration_K, 0, result.num_of_gens());
             return result;
         });
@@ -504,14 +644,21 @@ pruning_pair(const graded_linalg::Module<Matrix>& X,
         auto phases = [&] {
             if (options.threads > 1) {
                 auto i_options = options, k_options = options;
-                // ponytail: fixed split; rebalance only if phase imbalance dominates.
                 k_options.threads = options.threads / 2;
                 i_options.threads -= k_options.threads;
+                std::atomic<int> i_budget{i_options.threads}, k_budget{k_options.threads};
                 // Read-only parents/maps; I and K write disjoint profile fields.
+                // A phase returns only after all its workers have joined. Donate
+                // its budget to the sibling's next batch without oversubscribing.
                 auto i = std::async(std::launch::async, [&] {
-                    return compute_pruning_i(eta_X, B_I, profile, i_options, false);
+                    auto result = compute_pruning_i(eta_X, B_I, profile, i_options,
+                        false, nullptr, false, &i_budget);
+                    k_budget.store(options.threads, std::memory_order_relaxed);
+                    return result;
                 });
-                auto k = compute_pruning_k(eta_X, B_K, profile, k_options, false);
+                auto k = compute_pruning_k(eta_X, B_K, profile, k_options,
+                    false, nullptr, false, &k_budget);
+                i_budget.store(options.threads, std::memory_order_relaxed);
                 return std::make_pair(i.get(), std::move(k));
             }
             auto i = compute_pruning_i(eta_X, B_I, profile, options);
@@ -525,7 +672,7 @@ pruning_pair(const graded_linalg::Module<Matrix>& X,
                   << std::endl;
         // The standard estimate counts fixed-target passes; a fast pass can
         // propagate several constraints and does not give the same bound.
-        if (!options.update_i_target) {
+        if (!options.i_fast) {
             auto bound = epsilon;
             for (auto& component : bound) component *= std::max(iteration_I, iteration_K);
             std::cout << "Output is " << format_epsilon(bound)
@@ -552,9 +699,11 @@ graded_linalg::Module<Matrix> pruning(graded_linalg::Module<Matrix> X,
         if (profile) {
             auto trace = std::move(profile->trace_step);
             auto generators = std::move(profile->trace_generators);
+            auto restrictions = std::move(profile->trace_restriction);
             *profile = {};
             profile->trace_step = std::move(trace);
             profile->trace_generators = std::move(generators);
+            profile->trace_restriction = std::move(restrictions);
         }
         PruningTimer total(profile, &PruningProfile::total);
         auto parent = std::make_shared<Module>(std::move(X));

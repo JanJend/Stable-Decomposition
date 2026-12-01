@@ -1,0 +1,2 @@
+/usr/bin/ar qc libstable_pruning.a CMakeFiles/stable_pruning.dir/src/pruning.cpp.o CMakeFiles/stable_pruning.dir/src/pruning_profiled.cpp.o CMakeFiles/stable_pruning.dir/src/utils.cpp.o CMakeFiles/stable_pruning.dir/src/algebra_compat.cpp.o CMakeFiles/stable_pruning.dir/src/epsilon.cpp.o CMakeFiles/stable_pruning.dir/src/progress.cpp.o
+/usr/bin/ranlib libstable_pruning.a

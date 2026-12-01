@@ -44,7 +44,7 @@ def main():
         output = temporary / "results"
         command = [sys.executable, str(HERE / "benchmark_end_quotient.py"), "--manifest", str(manifest),
                    "--worker", str(worker), "--output-dir", str(output), "--sizes", "40", "20",
-                   "--families", "torus_gauss", "--percentages", "0.5", "50", "--repeats", "2"]
+                   "--measure", "methods", "--families", "torus_gauss", "--percentages", "0.5", "50", "--repeats", "2"]
         result = subprocess.run(command, capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, result.stdout + result.stderr
         with (output / "results.csv").open(newline="") as stream:

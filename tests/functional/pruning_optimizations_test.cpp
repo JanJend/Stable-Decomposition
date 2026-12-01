@@ -18,17 +18,21 @@ void require(bool condition, const char* message) {
 
 sd::PruningOptions options_for(unsigned mask) {
     sd::PruningOptions options;
+    options.i_reduce_batch = false; // Per-map baseline for independent switch comparisons.
     options.threads = 1;
-    options.projected_preimages = mask & 1;
-    options.amortize_reductions = mask & 2;
-    options.full_end_space = mask & 4;
+    options.proj_solve = mask & 1;
+    options.k_batch = mask & 2;
+    options.k_filter = mask & 512;
+    options.thm32 = !(mask & 4);
     options.composition_generators = (mask & 8) || (mask & 64);
     options.composition_budget.nilpotent_reduction = mask & 8;
-    options.composition_budget.complement_orbit = mask & 64;
-    options.adaptive_restriction = mask & 16;
-    options.reuse_target_reductions = mask & 32;
-    options.single_solve_quotient = mask & 128;
-    options.update_i_target = mask & 256;
+    options.composition_budget.e0_orbit = mask & 8; // Preserve the historical fixture masks.
+    options.composition_budget.e0_broad_orbit = mask & 64;
+    options.composition_budget.orbit_rounds = 12; // Exercise the opt-in orbit method independently of defaults.
+    options.restrict_maps = mask & 16;
+    options.i_target_reuse = mask & 32;
+    options.q_direct = mask & 128;
+    options.i_fast = mask & 256;
     return options;
 }
 
@@ -47,13 +51,28 @@ void check_pruning(const Matrix& matrix, double epsilon, bool exhaustive = true)
     sd::PruningProfile baseline_profile;
     const auto baseline_pair = sd::pruning_pair(*parent, epsilon, false, &baseline_profile, options_for(0));
     const auto baseline = sd::pruning(Module(matrix), epsilon, false, nullptr, options_for(0));
+    for (int threads : {1, 4}) for (bool fused : {false, true}) {
+        sd::PruningOptions options;
+        options.threads = threads;
+        options.i_pre_int = fused;
+        options.i_reduce_batch = true;
+        const auto pair = sd::pruning_pair(*parent, epsilon, false, nullptr, options);
+        require(pair.first.equals(baseline_pair.first) && pair.second.equals(baseline_pair.second),
+                "Amortized I minimization changed the pruning pair");
+        const auto result = sd::pruning(Module(matrix), epsilon, false, nullptr, options);
+        require(gl::is_isomorphic(coordinate_matrix(baseline.presentation()),
+                                 coordinate_matrix(result.presentation())),
+                "Amortized I minimization changed the output module");
+    }
     sd::PruningProfile serial_profile;
     sd::PruningOptions serial_options;
     serial_options.threads = 1;
+    serial_options.k_selection = "always";
     const auto serial_pair = sd::pruning_pair(*parent, epsilon, false, &serial_profile, serial_options);
     for (int threads : {sd::PruningOptions{}.threads, 2, 3, 4}) {
         sd::PruningOptions options;
         options.threads = threads;
+        options.k_selection = "always"; // This check compares operation counts across worker counts.
         sd::PruningProfile profile;
         const auto pair = sd::pruning_pair(*parent, epsilon, false, &profile, options);
         require(pair.first.equals(serial_pair.first) && pair.second.equals(serial_pair.second),
@@ -66,20 +85,16 @@ void check_pruning(const Matrix& matrix, double epsilon, bool exhaustive = true)
                 profile.k_restriction_candidates == serial_profile.k_restriction_candidates &&
                 profile.i_restriction_kept == serial_profile.i_restriction_kept &&
                 profile.k_restriction_kept == serial_profile.k_restriction_kept &&
-                profile.i_preimage.calls == serial_profile.i_preimage.calls &&
                 profile.k_preimage.calls == serial_profile.k_preimage.calls,
                 "Parallel pruning changed iteration counts, restrictions or profiling counts");
         const auto result = sd::pruning(Module(matrix), epsilon, false, nullptr, options);
         require(gl::is_isomorphic(coordinate_matrix(baseline.presentation()),
                                  coordinate_matrix(result.presentation())),
                 "Parallel pruning changed the output module");
-        options.parallel_i = true;
-        for (bool minimize_target : {false, true}) {
-            options.minimize_i_target = minimize_target;
-            const auto parallel_pair = sd::pruning_pair(*parent, epsilon, false, nullptr, options);
-            require(parallel_pair.first.equals(serial_pair.first) && parallel_pair.second.equals(serial_pair.second),
-                    "Parallel fixed-target I or J minimization changed the pruning pair");
-        }
+        options.i_fast = true;
+        const auto fast_pair = sd::pruning_pair(*parent, epsilon, false, nullptr, options);
+        require(fast_pair.first.equals(serial_pair.first) && fast_pair.second.equals(serial_pair.second),
+                "Fast I with automatic parallelism changed the pruning pair");
     }
     // All three Hom algorithms must feed the same pruning pair, including
     // the composition-generator branch which previously forced exactness.
@@ -95,11 +110,11 @@ void check_pruning(const Matrix& matrix, double epsilon, bool exhaustive = true)
     }
     std::vector<unsigned> masks;
     if (exhaustive) {
-        for (unsigned mask = 0; mask < 512; ++mask) masks.push_back(mask);
+        for (unsigned mask = 0; mask < 1024; ++mask) masks.push_back(mask);
     } else {
         // Larger inputs cover full-End/composition/adaptive/reuse combinations with
-        // two kernel/batching settings; small fixtures cover all 512 combinations.
-        for (unsigned added = 0; added < 128; ++added)
+        // two kernel/batching settings; small fixtures cover all 1024 combinations.
+        for (unsigned added = 0; added < 256; ++added)
             for (unsigned prior : {0u, 3u}) masks.push_back(prior | (added << 2));
     }
     for (unsigned mask : masks) {
@@ -109,9 +124,9 @@ void check_pruning(const Matrix& matrix, double epsilon, bool exhaustive = true)
         const auto pair = sd::pruning_pair(*parent, epsilon, false, &profile, options);
         require(pair.first.equals(baseline_pair.first), "I changed under an optimization");
         require(pair.second.equals(baseline_pair.second), "K changed under an optimization");
-        if (!options.full_end_space) {
+        if (options.thm32) {
             require(profile.k_iterations == baseline_profile.k_iterations, "K iteration counts changed");
-            if (!options.update_i_target)
+            if (!options.i_fast)
                 require(profile.i_iterations == baseline_profile.i_iterations, "Standard I iteration counts changed");
         }
         require(profile.i_restriction_kept <= profile.i_restriction_candidates &&
@@ -120,6 +135,50 @@ void check_pruning(const Matrix& matrix, double epsilon, bool exhaustive = true)
         require(result.presentation().is_graded_matrix(), "Ungraded optimized result");
         require(gl::is_isomorphic(coordinate_matrix(baseline.presentation()),
                                    coordinate_matrix(result.presentation())), "Pruning output changed");
+    }
+}
+
+void check_parallel_preparation() {
+    auto parent = std::make_shared<const sd::Module>(sd::Mat(
+        2, 4, {{0}, {1}}, {{3,3}, {4,4}}, {{0,0}, {1,0}, {0,1}, {2,2}}));
+    for (auto algorithm : {gl::HomAlgorithm::optimised, gl::HomAlgorithm::full_restriction, gl::HomAlgorithm::hom_exactness})
+    for (bool composition : {false, true}) for (bool single_solve : {false, true})
+    for (bool full_end : {false, true}) {
+        sd::PruningOptions options;
+        options.threads = 1;
+        options.hom_algorithm = algorithm;
+        options.composition_generators = composition;
+        options.q_direct = single_solve;
+        options.thm32 = !(full_end);
+        const auto serial = sd::prepare_pruning_pair(*parent, gl::r2degree{1,1}, nullptr, options);
+        std::mutex mutex;
+        std::condition_variable ready;
+        bool end_started = false, quotient_started = false, overlapped = true;
+        sd::PruningProfile profile;
+        const bool separate_end = composition || (!full_end && !single_solve);
+        if (separate_end) profile.trace_step = [&](auto field, bool completed, double) {
+            if (completed || (field != &sd::PruningProfile::end0 && field != &sd::PruningProfile::hom_quotient)) return;
+            std::unique_lock<std::mutex> lock(mutex);
+            (field == &sd::PruningProfile::end0 ? end_started : quotient_started) = true;
+            ready.notify_all();
+            const bool together = ready.wait_for(lock, std::chrono::seconds(2), [&] { return end_started && quotient_started; });
+            overlapped = overlapped && together;
+        };
+        auto compare = [&](const auto& a, const auto& b) {
+            require(a.size() == b.size(), "Parallel preparation changed a map-family size");
+            for (std::size_t j = 0; j < a.size(); ++j)
+                require(a[j].generator_lift().data == b[j].generator_lift().data,
+                        "Parallel preparation changed an ordered map");
+        };
+        for (int threads : {2, 3, 4}) {
+            options.threads = threads;
+            end_started = quotient_started = false;
+            const auto parallel = sd::prepare_pruning_pair(*parent, gl::r2degree{1,1}, &profile, options);
+            if (separate_end)
+                require(overlapped && end_started && quotient_started, "End_0 and the Hom quotient did not overlap");
+            compare(std::get<1>(serial), std::get<1>(parallel));
+            compare(std::get<2>(serial), std::get<2>(parallel));
+        }
     }
 }
 
@@ -135,29 +194,32 @@ void check_i_target_updates() {
         sd::Hom(parent, eta.target(), sd::Mat(3, 3, {{1}, {}, {}}, births, shifted))};
     const sd::Submodule expected(parent,
         sd::Mat(3, 3, {{0}, {1}, {2}}, {{2,2}, {2,2}, {2,2}}, births));
+    for (bool fused : {false, true})
     for (bool adaptive : {false, true}) for (bool reuse : {false, true})
         for (bool projected : {false, true}) for (bool updated : {false, true})
-        for (bool minimize_target : {false, true}) {
+        for (bool amortize : {false, true}) {
             auto options = options_for(0);
-            options.adaptive_restriction = adaptive;
-            options.reuse_target_reductions = reuse;
-            options.projected_preimages = projected;
-            options.update_i_target = updated;
-            options.minimize_i_target = minimize_target;
+            options.i_pre_int = fused;
+            options.restrict_maps = adaptive;
+            options.i_target_reuse = reuse;
+            options.proj_solve = projected;
+            options.i_fast = updated;
+            options.i_reduce_batch = amortize;
             const auto result = sd::compute_pruning_i(eta, maps, nullptr, options, false);
             require(result.first.equals(expected), "I target mode changed the stable submodule");
             require(result.second == (updated ? 2 : 3), "I target mode did not change pass propagation");
             if (!updated) for (int threads : {1, 2, 4}) {
-                options.parallel_i = true;
                 options.threads = threads;
                 sd::PruningProfile timing;
                 const auto parallel = sd::compute_pruning_i(eta, maps, &timing, options, false);
                 require(parallel.first.equals(expected) && parallel.second == result.second,
                         "Independent constraint groups changed I or its fixed-target passes");
-                require(timing.i_preimage.calls == timing.i_reduce.calls && timing.i_preimage.calls > 0,
+                require((amortize ? timing.i_cleanup.calls : timing.i_reduce.calls) == timing.i_preimage.calls &&
+                        timing.i_preimage.calls > 0,
                         "Parallel I lost worker timings");
-                require((timing.i_target_reduce.calls > 0) == minimize_target,
-                        "J was minimized despite the requested setting");
+                if (threads == 1)
+                    require((timing.i_intersection.calls == 0) == fused,
+                            "IPreInt did not switch the separate intersection path");
                 if (threads > 1 && !adaptive)
                     require(timing.i_intersection.calls > 0, "Parallel I did not merge different worker submodules");
             }
@@ -168,13 +230,174 @@ void check_i_target_updates() {
     const auto shift = sd::Hom::canonical_shift(free, {2,2});
     std::vector<sd::Hom> identities(70, shift);
     auto options = options_for(0);
-    options.update_i_target = options.reuse_target_reductions = true;
+    options.i_fast = options.i_target_reuse = true;
     sd::PruningProfile profile;
     const auto fixed = sd::compute_pruning_i(shift, identities, &profile, options, false);
     require(fixed.second == 1 && fixed.first.equals(free->whole_submodule()), "Identity constraints changed I");
     require(profile.i_image.calls == 2 * identities.size() && profile.i_shift.calls == 1 &&
-            profile.i_target_prepare.calls == 1 && profile.i_target_reduce.calls == 0,
+            profile.i_target_prepare.calls == 1,
             "Fast I refreshed an unchanged image or target");
+    for (int threads : {1, 4}) {
+        options.i_fast = false;
+        options.threads = threads;
+        options.i_reduce_batch = true;
+        sd::PruningProfile amortized;
+        const auto result = sd::compute_pruning_i(shift, identities, &amortized, options, false);
+        require(result.second == fixed.second && result.first.equals(fixed.first),
+                "Delayed I minimization changed identity constraints");
+        require(amortized.i_cleanup.calls == identities.size() && amortized.i_reduce.calls == threads,
+                "Delayed I minimization did not flush once per worker group");
+    }
+    // A staircase annihilator makes the first preimage grow from two to four
+    // minimal generators. The growth guard must flush inside the pass, too.
+    const gl::vec<gl::r2degree> growth_births{{0,0}, {1,1}};
+    auto torsion = std::make_shared<const sd::Module>(sd::Mat(2, 2, {{1}, {1}},
+        {{2,4}, {4,2}}, growth_births));
+    const auto growth_shift = sd::Hom::canonical_shift(torsion, {2,2});
+    const sd::Hom growth_map(torsion, growth_shift.target(),
+        sd::Mat(2, 2, {{1}, {}}, growth_births, growth_shift.target()->presentation().row_degrees));
+    const std::vector<sd::Hom> growth_maps(10, growth_map);
+    auto growth_options = options_for(0);
+    growth_options.i_reduce_batch = true;
+    sd::PruningProfile growth_profile;
+    const auto grown = sd::compute_pruning_i(growth_shift, growth_maps, &growth_profile, growth_options, false);
+    const sd::Submodule growth_expected(torsion, sd::Mat(4, 2, {{1}, {0}, {0}, {0}},
+        {{1,1}, {1,1}, {0,2}, {2,0}}, growth_births));
+    require(grown.first.equals(growth_expected) && grown.second == 2,
+            "Delayed I minimization changed a growing generator basis");
+    require(growth_profile.i_reduce.calls == 3,
+            "I growth guard did not minimize inside the pass and at both pass ends");
+}
+
+template<class Matrix>
+void check_k_image_columns() {
+    // The same support is born at comparable and incomparable degrees. A later
+    // copy cannot erase an earlier generator, even across different grids.
+    Matrix sum(sd::Mat(1, 2, {{0}}, {{2,2}}, {{0,0}, {0,0}}));
+    Matrix image(sd::Mat(8, 2, {{}, {0}, {0}, {0}, {0}, {0}, {1}, {1}},
+        {{3,3}, {3,3}, {1,3}, {3,1}, {1,1}, {4,4}, {1,2}, {2,3}}, {{0,0}, {0,0}}));
+    sd::PruningImageColumns<Matrix> columns;
+    columns.seed(sum);
+    sd::PruningProfile profile;
+    require(columns.append(image, sum, &profile) == 4, "K filter discarded incomparable/earlier generators");
+    require(profile.k_image_columns == 8 && profile.k_zero_columns == 1 &&
+            profile.k_duplicate_columns == 3 && profile.k_retained_columns == 4,
+            "K image filtering counters do not partition the columns");
+    require(columns.append(image, sum) == 0, "K filter did not retain its index across batches");
+    const auto expected = gl::geometric_col_degrees(sum);
+    require(expected == gl::vec<gl::r2degree>{{2,2}, {1,3}, {3,1}, {1,1}, {1,2}},
+            "K filter changed physical degrees while appending");
+}
+
+void check_parallel_k() {
+    const gl::vec<gl::r2degree> births{{0,0}, {1,1}, {2,2}};
+    auto parent = std::make_shared<const sd::Module>(
+        sd::Mat(3, 3, {{0}, {1}, {2}}, {{4,4}, {6,6}, {8,8}}, births));
+    const auto eta = sd::Hom::canonical_shift(parent, {2,2});
+    const auto shifted = eta.target()->presentation().row_degrees;
+    const sd::Hom f(parent, eta.target(), sd::Mat(3, 3, {{1}, {}, {}}, births, shifted));
+    const sd::Hom g(parent, eta.target(), sd::Mat(3, 3, {{}, {2}, {}}, births, shifted));
+    const sd::Hom zero(parent, eta.target(), sd::Mat(3, 3, {{}, {}, {}}, births, shifted));
+    std::vector<sd::Hom> maps;
+    // Different halves contribute different images. Odd group sizes cross both
+    // worker and 16-image batch boundaries, with redundant/zero maps mixed in.
+    for (int j = 0; j < 97; ++j)
+        maps.push_back(j % 11 == 0 ? zero : j % 7 == 0 ? eta : j < 48 ? f : g);
+    const sd::Submodule expected(parent,
+        sd::Mat(3, 3, {{0}, {1}, {2}}, {{2,2}, {2,2}, {2,2}}, births));
+    for (bool filtered : {false, true}) for (bool adaptive : {false, true}) for (bool batched : {false, true})
+        for (bool projected : {false, true}) {
+            sd::PruningOptions options;
+            options.k_filter = filtered;
+            options.restrict_maps = adaptive;
+            options.k_selection = "always"; // Compare identical work; auto depends on measured costs.
+            options.k_batch = batched;
+            options.proj_solve = projected;
+            options.threads = 1;
+            sd::PruningProfile serial_timing;
+            const auto serial = sd::compute_pruning_k(eta, maps, &serial_timing, options, false);
+            require(serial.first.equals(expected) && serial.second > 2,
+                    "K fixture did not propagate images across passes");
+            for (int threads : {1, 2, 4, 12}) {
+                options.threads = threads;
+                sd::PruningProfile timing;
+                const auto parallel = sd::compute_pruning_k(eta, maps, &timing, options, false);
+                require(parallel.first.equals(serial.first) && parallel.second == serial.second,
+                        "Parallel image sums changed K or its pass count");
+                require(timing.k_image.calls == serial_timing.k_image.calls &&
+                        timing.k_preimage.calls == serial_timing.k_preimage.calls,
+                        "Parallel K lost image/preimage timing calls");
+                if (threads > 1)
+                    require(timing.k_merge.calls > 0, "Parallel K did not merge different image sums");
+            }
+        }
+}
+
+void check_k_column_budget() {
+    // One productive image crosses the 256-column budget; repeated maps then
+    // exercise the index after minimization, rather than only a final flush.
+    constexpr int width = 270, size = 2 * width;
+    gl::array<int> relations(size), image(size);
+    gl::vec<gl::r2degree> births(size, {0,0}), deaths;
+    for (int j = 0; j < size; ++j) {
+        relations[j] = {j};
+        deaths.push_back(j < width ? gl::r2degree{1,1} : gl::r2degree{3,3});
+        if (j < width) image[j] = {j + width};
+    }
+    auto parent = std::make_shared<const sd::Module>(sd::Mat(size, size, relations, deaths, births));
+    const auto eta = sd::Hom::canonical_shift(parent, {2,2});
+    const sd::Hom f(parent, eta.target(), sd::Mat(size, size, image, births,
+        eta.target()->presentation().row_degrees));
+    const std::vector<sd::Hom> maps(3, f);
+    auto options = options_for(0);
+    options.k_batch = true;
+    const auto baseline = sd::compute_pruning_k(eta, maps, nullptr, options, false);
+    options.k_filter = true;
+    sd::PruningProfile profile;
+    const auto filtered = sd::compute_pruning_k(eta, maps, &profile, options, false);
+    require(filtered.first.equals(baseline.first) && filtered.second == baseline.second,
+            "K retained-column budget changed the result or pass count");
+    require(profile.k_retained_columns >= width && profile.k_reduce.calls > 0 &&
+            profile.k_duplicate_columns >= width,
+            "K fixture did not cross the column budget or reuse the minimized index");
+}
+
+void check_worker_budget_handoff() {
+    const gl::vec<gl::r2degree> births{{0,0}, {1,1}, {2,2}};
+    auto parent = std::make_shared<const sd::Module>(
+        sd::Mat(3, 3, {{0}, {1}, {2}}, {{4,4}, {6,6}, {8,8}}, births));
+    const auto eta = sd::Hom::canonical_shift(parent, {2,2});
+    const auto shifted = eta.target()->presentation().row_degrees;
+    const sd::Hom f(parent, eta.target(), sd::Mat(3, 3, {{1}, {}, {}}, births, shifted));
+    const sd::Hom g(parent, eta.target(), sd::Mat(3, 3, {{}, {2}, {}}, births, shifted));
+    std::vector<sd::Hom> maps;
+    for (int j = 0; j < 97; ++j) maps.push_back(j < 48 ? f : g);
+    for (bool compute_i : {false, true}) for (bool adaptive : {false, true}) {
+        auto options = options_for(0);
+        options.restrict_maps = adaptive;
+        options.k_filter = true;
+        const auto baseline = compute_i
+            ? sd::compute_pruning_i(eta, maps, nullptr, options, false)
+            : sd::compute_pruning_k(eta, maps, nullptr, options, false);
+        std::atomic<int> budget{1};
+        sd::PruningProfile profile;
+        // Deterministically donate workers after pass one, in either direction.
+        // Starting at one also exercises the serial-to-parallel transition.
+        profile.trace_step = [&](auto field, bool completed, double) {
+            if (completed && field == (compute_i ? &sd::PruningProfile::i_equal : &sd::PruningProfile::k_equal))
+                budget.store(5, std::memory_order_relaxed);
+        };
+        const auto result = compute_i
+            ? sd::compute_pruning_i(eta, maps, &profile, options, false, nullptr, false, &budget)
+            : sd::compute_pruning_k(eta, maps, &profile, options, false, nullptr, false, &budget);
+        require(result.first.equals(baseline.first) && result.second == baseline.second && result.second > 1,
+                "Worker handoff changed I/K or the pass count");
+        require((compute_i ? profile.i_thread_budget_max : profile.k_thread_budget_max) == 5,
+                "The remaining phase did not consume its donated worker budget");
+        if (!adaptive)
+            require((compute_i ? profile.i_intersection.calls : profile.k_merge.calls) > 0,
+                    "Worker handoff did not switch from serial work to parallel groups");
+    }
 }
 
 void check_projected_preimages() {
@@ -264,7 +487,11 @@ void check_coefficient_families_and_batches() {
         require(lift.row_degrees == maps[i].generator_lift().row_degrees, "Coefficient family changed target grades");
         restrictions.push_back(maps[i].generator_lift() * source);
     }
-    const auto expected = gl::independent_matrix_family_indices_modulo_target_relations(restrictions, target);
+    auto reference = gl::matrix_family_coefficients_modulo_target_relations(restrictions, target);
+    reference.column_reduction_triangular();
+    std::vector<std::size_t> expected;
+    for (std::ptrdiff_t i = 0; i < reference.get_num_cols(); ++i)
+        if (!reference.is_zero(i)) expected.push_back(i);
     for (int threads : {1, 2, 4}) {
         require(sd::pruning_adaptive_restriction(family, source, target, threads) == expected,
                 "Batched coefficient restrictions changed the independent indices");
@@ -298,7 +525,7 @@ void check_other_dimensions() {
         const auto result = sd::pruning_pair(*parent, 0.5, false, &profile, options);
         require(result.first.equals(expected.first) && result.second.equals(expected.second),
                 "New switches changed pruning in another coordinate dimension");
-        if (!options.full_end_space)
+        if (options.thm32)
             require(profile.i_iterations == expected_profile.i_iterations && profile.k_iterations == expected_profile.k_iterations,
                     "New switches changed iteration counts in another coordinate dimension");
     }
@@ -315,12 +542,19 @@ void check_composition_generators() {
     auto free_parent = std::make_shared<const sd::Module>(free);
     for (bool full : {false, true}) for (bool composition : {false, true}) {
         sd::PruningOptions options;
-        options.full_end_space = full;
+        options.thm32 = !(full);
         options.composition_generators = composition;
         sd::PruningProfile profile;
         auto [eta, i_maps, k_maps] = sd::prepare_pruning_pair(*free_parent, 0, &profile, options);
         require(profile.original_maps == (full ? 4 : 0),
                 "Full-End control did not bypass the quotient");
+        if (!composition) {
+            require(profile.end0.calls == 0 && profile.composition.calls == 0,
+                    "Disabled composition still computed End_0 or composition generators");
+            require(profile.hom_quotient.calls == 1 && profile.hom_dimension ==
+                    profile.original_maps + profile.shift_image_dimension,
+                    "Disabled composition lost Hom/quotient profiling");
+        }
         if (full && !composition)
             require(i_maps.size() == 4, "Full-End control did not retain the complete map basis");
     }
@@ -410,20 +644,21 @@ void check_budgeted_composition_certificates() {
             }
             for (int setting = 0; setting < 5; ++setting) {
                 gl::CompositionGeneratorOptions options;
-                options.complement_orbit = false;
-                if (setting == 1) options.max_products = 0;
-                if (setting == 2) { options.max_products = 3; options.max_pair_visits = 5; }
-                if (setting == 3) options.max_seeds = 0;
+                options.nilpotent_sample = true;
+                options.nilpotent_sample_rounds = 8; // Exercise lowering, which is now opt-in.
+                options.e0_broad_orbit = false;
+                if (setting == 1) options.nilpotent_visits = options.max_pair_visits = 0;
+                if (setting == 2) { options.nilpotent_visits = 3; options.max_pair_visits = 5; }
+                if (setting == 3) options.e0_orbit_trials = 0;
                 if (setting == 4) options.max_product_terms = 0;
                 std::array<gl::CompositionGeneratorStats, 2> stats;
                 const auto result = gl::budgeted_composition_generators(basis, end, denominator, options, &stats);
                 for (std::size_t side = 0; side < 2; ++side) {
                     const auto& maps = side ? result.second : result.first;
                     require(maps.size() <= basis.size(), "Budgeted search increased the family size");
-                    require(stats[side].products <= options.max_products &&
+                    require(stats[side].products <= stats[side].pair_visits &&
                             stats[side].pair_visits <= options.max_pair_visits, "Composition budget exceeded");
-                    require(stats[side].products + stats[side].elementary_certificates <= options.max_products &&
-                            stats[side].certificate_visits <= options.max_certificate_visits,
+                    require(stats[side].certificate_visits <= options.nilpotent_visits,
                             "Elementary certificate budget exceeded");
                     if (setting == 1) require(maps.size() == basis.size(), "Zero budget lost basis vectors");
                     if (setting == 4) require(maps.size() == basis.size(), "Rejected products removed basis vectors");
@@ -431,7 +666,7 @@ void check_budgeted_composition_certificates() {
                         std::size_t entries = 0;
                         for (int c = 0; c < maps[j].generator_lift().get_num_cols(); ++c)
                             entries += maps[j].generator_lift().column(c).size();
-                        require(entries <= options.max_seed_terms, "Retained candidate exceeded the density cap");
+                        require(entries <= options.e0_orbit_seed_terms, "Retained candidate exceeded the density cap");
                     }
                     if (example == 1 && quotient && setting == 0)
                         require(maps.size() == 1, "Disjoint-support candidates missed the two identity cross blocks");
@@ -447,14 +682,45 @@ void check_budgeted_composition_certificates() {
                     require_composition_span(basis, end, maps, delta, denominator, side == 0);
                 }
             }
+            // Structured action works even when the nilpotent group is disabled.
+            if (example == 0 && quotient) for (unsigned stages = 0; stages < 8; ++stages) {
+                gl::CompositionGeneratorOptions options;
+                options.nilpotent_reduction = stages & 3;
+                options.nilpotent = stages & 1;
+                options.nilpotent_sample = stages & 2;
+                options.e0_orbit = stages & 4;
+                options.nilpotent_sample_rounds = 8;
+                std::array<gl::CompositionGeneratorStats, 2> stats;
+                const auto result = gl::budgeted_composition_generators(basis, end, denominator, options, &stats);
+                for (std::size_t side = 0; side < 2; ++side) {
+                    const auto& maps = side ? result.second : result.first;
+                    require_composition_span(basis, end, maps, delta, denominator, side == 0);
+                    if (!(stages & 1)) require(stats[side].certificate_visits == 0,
+                                              "Disabled direct certificates were visited");
+                    if (!(stages & 2)) require(stats[side].nilpotent_endomorphisms == 0,
+                                              "Disabled lowering search built its action index");
+                    if (!(stages & 4)) require(stats[side].seeds == 0,
+                                              "Disabled structured seeds were retained");
+                    if (stages == 4 && !basis.empty())
+                        require(stats[side].structured_attempts > 0 && stats[side].nilpotent_rank == 0,
+                                "Structured action depended on the nilpotent group");
+                    require(stats[side].orbit_attempts == 0, "Default broad action search ran");
+                    if (!stages) require(maps.size() == basis.size() && stats[side].coordinate_preparations == 0,
+                                         "All-disabled stages prepared coordinates or changed the family");
+                }
+            }
             // Independent switches, partial orbits, and chaining the original
             // coordinate certificate (the nilpotent-reduction output need not be a VS basis).
             const auto prepared = basis.empty() ? nullptr :
                 std::make_unique<gl::PreparedCompositionCoordinates<sd::Mat>>(basis, denominator);
-            for (unsigned method = 0; method < 4; ++method) for (int budget = 0; budget < 9; ++budget) {
+            for (unsigned method = 0; method < 4; ++method) for (int budget = 0; budget < 11; ++budget) {
                 gl::CompositionGeneratorOptions options;
+                options.nilpotent_sample = true;
+                options.nilpotent_sample_rounds = 8;
+                options.orbit_rounds = 12;
                 options.nilpotent_reduction = method & 1;
-                options.complement_orbit = method & 2;
+                options.e0_orbit = method & 1;
+                options.e0_broad_orbit = method & 2;
                 if (budget == 1) options.orbit_max_pair_visits = 1;
                 if (budget == 2) options.orbit_max_seed_terms = 0;
                 if (budget == 3) options.orbit_max_product_terms = 0;
@@ -463,9 +729,36 @@ void check_budgeted_composition_certificates() {
                 if (budget == 6) options.orbit_rounds = 0;
                 if (budget == 7) { options.orbit_min_gain = basis.size() + 1; options.orbit_patience = 2; }
                 if (budget == 8) { options.orbit_max_product_terms = 0; options.orbit_patience = 0; options.orbit_rounds = 5; }
+                if (budget == 9) {
+                    options.orbit_scale = true;
+                    options = gl::scaled_composition_orbit_options(options, basis.size(), end.size());
+                }
+                if (budget == 10) { options.orbit_max_seed_basis = 2; options.orbit_max_seed_terms = 4; }
                 std::array<gl::CompositionGeneratorStats, 2> stats;
                 const auto result = gl::budgeted_composition_generators(
                     basis, end, denominator, options, &stats, prepared.get());
+                if (budget == 0 || budget == 1 || budget == 5 || budget == 10) for (int threads : {2, 3, 6}) {
+                    std::array<gl::CompositionGeneratorStats, 2> threaded_stats;
+                    const auto threaded = gl::budgeted_composition_generators(
+                        basis, end, denominator, options, &threaded_stats, threads == 2 ? prepared.get() : nullptr, threads);
+                    require(threaded_stats[0].coordinate_preparations + threaded_stats[1].coordinate_preparations <= 1,
+                            "Parallel composition prepared shared coordinates more than once");
+                    for (std::size_t side = 0; side < 2; ++side) {
+                        const auto& a = side ? result.second : result.first;
+                        const auto& b = side ? threaded.second : threaded.first;
+                        require(a.size() == b.size(), "Parallel composition changed the generator count");
+                        for (std::size_t j = 0; j < a.size(); ++j)
+                            require(a[j].generator_lift().data == b[j].generator_lift().data,
+                                    "Parallel composition changed an ordered generator");
+                        require(threaded_stats[side].products <= threaded_stats[side].pair_visits &&
+                                threaded_stats[side].pair_visits <= options.max_pair_visits,
+                                "Parallel product batch exceeded the nilpotent budget");
+                        const auto orbit_limit = options.orbit_max_pair_visits ? options.orbit_max_pair_visits : options.orbit_rounds * end.size();
+                        require(threaded_stats[side].orbit_pair_visits <= orbit_limit,
+                                "Parallel product batch exceeded the orbit budget");
+                        require_composition_span(basis, end, b, delta, denominator, side == 0);
+                    }
+                }
                 if (budget == 5) {
                     const auto repeat = gl::budgeted_composition_generators(basis, end, denominator, options, nullptr, prepared.get());
                     for (std::size_t side = 0; side < 2; ++side) {
@@ -485,15 +778,24 @@ void check_budgeted_composition_certificates() {
                     require(stats[side].orbit_pair_visits <= visit_limit, "Complement-orbit exceeded its visit budget");
                     require(stats[side].orbit_attempts <= options.orbit_rounds, "Orbit round limit exceeded");
                     if (budget == 7) require(stats[side].orbit_attempts <= 2, "Low-gain patience did not stop the search");
-                    if (budget == 8 && method == 2 && !basis.empty() && !end.empty())
-                        require(stats[side].orbit_attempts == 5,
-                                "Disabled patience stopped rejected candidates early");
+                    if (budget == 8)
+                        require(stats[side].orbit_attempts == 0,
+                                "Zero product budget did not disable Orbit");
                     require(stats[side].largest_orbit_seed <= options.orbit_max_seed_terms,
                             "Complement-orbit exceeded its density budget");
                     if (method && !basis.empty()) {
-                        require(maps.size() <= stats[side].nilpotent_generators,
+                        require(stats[side].certificate_generators >= stats[side].lowering_generators &&
+                                stats[side].lowering_generators >= stats[side].nilpotent_generators &&
+                                stats[side].nilpotent_generators >= stats[side].structured_generators,
+                                "Composition stage counts are not monotone");
+                        for (double seconds : {stats[side].shared_setup_seconds, stats[side].setup_seconds,
+                                stats[side].certificate_seconds, stats[side].lowering_seconds,
+                                stats[side].seed_seconds, stats[side].orbit_seconds,
+                                stats[side].output_seconds, stats[side].coordinate_seconds})
+                            require(seconds >= 0, "Composition stage timing is negative");
+                        require(maps.size() <= stats[side].structured_generators,
                                 "Adding the orbit stage increased the nilpotent-reduction output");
-                        if (budget == 2 || budget == 3 || budget == 6 || budget == 8) require(maps.size() == stats[side].nilpotent_generators,
+                        if (budget == 2 || budget == 3 || budget == 6 || budget == 8) require(maps.size() == stats[side].structured_generators,
                                                 "Skipped orbits changed the generating family");
                     }
                     if (method == 0) require(maps.size() == basis.size(), "Disabled methods lost basis maps");
@@ -537,8 +839,8 @@ void check_elementary_composition_certificates() {
             // These one-dimensional Hom subspaces are invariant, but their
             // row/column-moved factors lie outside the supplied subspace.
             gl::CompositionGeneratorOptions isolated;
-            isolated.complement_orbit = false;
-            isolated.nilpotent_rounds = isolated.max_seeds = 0;
+            isolated.e0_broad_orbit = false;
+            isolated.nilpotent_sample_rounds = isolated.e0_orbit_trials = 0;
             const sd::Mat right_f(3, 3, {{}, {2}, {}}, births, target_births);
             for (const auto& lift : {f, right_f}) {
                 const std::vector<sd::Hom> subspace{sd::Hom(parent, eta.target(), lift)};
@@ -558,9 +860,9 @@ void check_elementary_composition_certificates() {
         }
         for (std::size_t visits : {std::size_t(0), std::size_t(1), std::size_t(8192)}) {
             gl::CompositionGeneratorOptions options;
-            options.complement_orbit = false;
-            options.nilpotent_rounds = options.max_seeds = 0;
-            options.max_certificate_visits = visits;
+            options.e0_broad_orbit = false;
+            options.nilpotent_sample_rounds = options.e0_orbit_trials = 0;
+            options.nilpotent_visits = visits;
             std::array<gl::CompositionGeneratorStats, 2> stats;
             const auto result = gl::budgeted_composition_generators(basis, end, denominator, options, &stats);
             for (std::size_t side = 0; side < 2; ++side) {
@@ -580,15 +882,26 @@ void check_elementary_composition_certificates() {
         }
         if (example == 0) {
             gl::CompositionGeneratorOptions options;
-            options.complement_orbit = false;
-            options.max_products = 2; // One direct certificate fills the nilpotent half.
+            options.e0_broad_orbit = false;
+            options.nilpotent_visits = 1;
+            options.max_pair_visits = 0; // Certificates do not consume action-pair visits.
+            options.e0_orbit = false; // Explicitly request a certificate-only run.
             std::array<gl::CompositionGeneratorStats, 2> stats;
             const auto result = gl::budgeted_composition_generators(basis, end, denominator, options, &stats);
             for (std::size_t side = 0; side < 2; ++side) {
-                require(stats[side].elementary_certificates == 1 && stats[side].products == 0 &&
+                require(stats[side].certificate_visits == 1 && stats[side].elementary_certificates <= 1 && stats[side].products == 0 &&
                         stats[side].coordinate_preparations == 0 && stats[side].seeds == 0,
-                        "Filled direct-certificate budget still prepared coordinates or ordinary seeds");
+                        "Certificate visit cap prepared coordinates or ordinary seeds");
                 require_composition_span(basis, end, side ? result.second : result.first,
+                                         delta, denominator, side == 0);
+            }
+            options.e0_orbit = true;
+            options.max_pair_visits = 4;
+            const auto with_actions = gl::budgeted_composition_generators(basis, end, denominator, options, &stats);
+            for (std::size_t side = 0; side < 2; ++side) {
+                require(stats[side].certificate_visits == 1 && stats[side].structured_attempts > 0,
+                        "A filled certificate allowance silently disabled structured action");
+                require_composition_span(basis, end, side ? with_actions.second : with_actions.first,
                                          delta, denominator, side == 0);
             }
         }
@@ -623,10 +936,133 @@ void check_empty_hom_quotient() {
     }
 }
 
+void check_four_composition_controls() {
+    // An antichain of births has only diagonal degree-zero endomorphisms.
+    // One 65-entry sum must replace all 65 maps, exceeding the removed width cap.
+    constexpr int count = 65;
+    std::vector<gl::r2degree> births;
+    for (int j = 0; j < count; ++j) births.push_back({double(j), double(count - j)});
+    auto parent = std::make_shared<const sd::Module>(sd::Mat(0, count, {}, {}, births));
+    std::vector<sd::Hom> basis;
+    for (int j = 0; j < count; ++j) {
+        sd::Mat lift(count, count, gl::array<sd::index_t>(count), births, births);
+        lift.set_col(j, {j});
+        basis.emplace_back(parent, parent, std::move(lift));
+    }
+    for (int setting = 0; setting < 6; ++setting) {
+        gl::CompositionGeneratorOptions options;
+        options.nilpotent_reduction = false;
+        options.budget_scale = false;
+        options.e0_orbit_trials = 1;
+        options.e0_orbit_seed_terms = count;
+        options.max_pair_visits = count;
+        options.max_product_terms = 1;
+        if (setting == 1) options.e0_orbit_trials = 0;
+        if (setting == 2) options.e0_orbit_seed_terms = count - 1;
+        if (setting == 3) options.max_pair_visits = 1;
+        if (setting == 4) options.max_product_terms = 0;
+        if (setting == 5) options.max_pair_visits = 0;
+        std::array<gl::CompositionGeneratorStats, 2> stats;
+        const auto result = gl::budgeted_composition_generators(basis, basis, {}, options, &stats);
+        for (std::size_t side = 0; side < 2; ++side) {
+            const auto& maps = side ? result.second : result.first;
+            require(stats[side].structured_attempts <= options.e0_orbit_trials &&
+                    stats[side].pair_visits <= options.max_pair_visits &&
+                    stats[side].products <= stats[side].pair_visits,
+                    "Four-control search exceeded a trial or pair allowance");
+            const std::size_t expected = setting == 0 ? 1 : setting == 2 ? 2 : setting == 3 ? count - 1 : count;
+            require(maps.size() == expected, "Four-control search ignored a cap or retained a width limit");
+            for (std::size_t j = 0; j < stats[side].seeds; ++j) {
+                std::size_t entries = 0;
+                for (int c = 0; c < count; ++c) entries += maps[j].generator_lift().column(c).size();
+                require(entries <= options.e0_orbit_seed_terms, "Four-control search exceeded the input-entry cap");
+            }
+            require_composition_span(basis, basis, maps, {0,0}, {}, side == 0);
+        }
+    }
+}
+
+void check_default_composition_scaling() {
+    const gl::CompositionGeneratorOptions defaults;
+    require(defaults.budget_scale && defaults.nilpotent_sample_rounds == 0 &&
+            defaults.orbit_rounds == 0, "Default search profile changed");
+    for (std::size_t q : {std::size_t(0), std::size_t(17240)}) {
+        const auto small = gl::scaled_composition_seed_options(defaults, q);
+        require(small.max_pair_visits == 524288 && small.e0_orbit_trials == 128 && small.e0_orbit_seed_terms == 256 &&
+                small.max_product_terms == 65536 && small.nilpotent_visits == 262144,
+                "640-point calibration or small-input floor changed");
+    }
+    const auto large = gl::scaled_composition_seed_options(defaults, 93334);
+    require(large.max_pair_visits == 2838394 && large.e0_orbit_trials == 298 && large.e0_orbit_seed_terms == 596 &&
+            large.max_product_terms == 65536 && large.nilpotent_visits == 262144,
+            "Dimension scaling changed the four-control profile");
+    require(gl::scaled_composition_seed_options(large, 93334).max_pair_visits == large.max_pair_visits,
+            "Resolved counts were scaled twice");
+    auto fixed = defaults;
+    fixed.budget_scale = false;
+    fixed.max_pair_visits = 7;
+    fixed.e0_orbit_trials = 0;
+    const auto unchanged = gl::scaled_composition_seed_options(fixed, 93334);
+    require(unchanged.max_pair_visits == 7 && unchanged.e0_orbit_trials == 0,
+            "Manual search limits were changed");
+    fixed.budget_scale = true;
+    fixed.max_pair_visits = std::numeric_limits<std::size_t>::max();
+    const auto saturated = gl::scaled_composition_seed_options(fixed, fixed.max_pair_visits);
+    require(saturated.max_pair_visits == fixed.max_pair_visits && saturated.e0_orbit_trials == 0,
+            "Scaling overflowed or enabled a disabled seed stage");
+}
+
 int main(int argc, char** argv) {
     try {
+        check_default_composition_scaling();
+        check_four_composition_controls();
+        check_parallel_preparation();
+        {
+            auto input = std::make_shared<const sd::Module>(std::string(PRUNING_TEST_PRESENTATIONS_DIR) + "/small_pres_with_nonzero_k_min_pres.firep");
+            sd::PruningOptions options;
+            options.k_selection = "always";
+            const auto expected = sd::pruning_pair(*input, 0.5, false, nullptr, options);
+            for (const std::string mode : {"auto", "always", "never", "disabled"}) {
+                options.k_selection = mode == "disabled" ? "never" : mode;
+                options.restrict_maps = mode != "disabled";
+                options.threads = 4;
+                sd::PruningProfile profile;
+                std::array<std::size_t, 2> candidates{}, retained{}, maximum{};
+                std::array<int, 2> passes{};
+                profile.trace_restriction = [&](const char* phase, int, std::size_t count, std::size_t kept, double) {
+                    const auto side = phase[0] == 'I' ? 0 : 1;
+                    candidates[side] += count;
+                    retained[side] += kept;
+                    maximum[side] = std::max(maximum[side], kept);
+                    ++passes[side];
+                };
+                const auto actual = sd::pruning_pair(*input, 0.5, false, &profile, options);
+                require(actual.first.equals(expected.first) && actual.second.equals(expected.second),
+                        "K selection policy changed the pruning pair");
+                require(profile.k_selection_disabled_after_pass != 1,
+                        "Automatic K selection judged the empty initial K");
+                require(candidates[0] == profile.i_restriction_candidates && retained[0] == profile.i_restriction_kept &&
+                        maximum[0] == profile.i_restriction_max && passes[0] == profile.i_iterations &&
+                        candidates[1] == profile.k_restriction_candidates && retained[1] == profile.k_restriction_kept &&
+                        maximum[1] == profile.k_restriction_max && passes[1] == profile.k_iterations,
+                        "Restriction summaries disagree with per-pass traces when selection is skipped");
+                if (mode == "never" || mode == "disabled") require(retained[1] > 0 && retained[1] == candidates[1],
+                        "Skipped K selection must report the full family");
+                if (mode == "never" || mode == "disabled") require(profile.k_adaptive_restriction.calls == 0,
+                        "Disabled K selection still ran");
+                if (mode == "disabled") require(profile.i_adaptive_restriction.calls == 0 && retained[0] == candidates[0],
+                        "Skipped I selection must report the full family");
+                if (mode == "always") require(profile.k_adaptive_restriction.calls == profile.k_iterations,
+                        "Always K selection stopped early");
+            }
+        }
         check_projected_preimages();
         check_i_target_updates();
+        check_k_image_columns<sd::Mat>();
+        check_k_image_columns<gl::GridGradedSparseMatrix<double, 2, int>>();
+        check_parallel_k();
+        check_k_column_budget();
+        check_worker_budget_handoff();
         check_adaptive_restriction_grades();
         check_coefficient_families_and_batches();
         check_other_dimensions<1>();
@@ -653,7 +1089,7 @@ int main(int argc, char** argv) {
         check_pruning(sd::Mat(2, 2, {{0}, {1}}, {{0.5, 0}, {1.5, 0}}, {{0, 0}, {1, 0}}), 1.0);
         check_pruning(sd::Mat(0, 0, {}, {}, {}), 0.5);
         if (argc == 3) check_pruning(sd::Module(argv[1]).presentation(), std::stod(argv[2]), false);
-        std::cout << "PASS: all 512 small-fixture switch combinations, both I target modes, 1-4 threads, pruning pairs, exact isomorphism, grids and CSC\n";
+        std::cout << "PASS: all 1024 small-fixture switch combinations, both I target modes, 1-4 threads, pruning pairs, exact isomorphism, grids and CSC\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "FAIL: " << error.what() << '\n';

@@ -1,7 +1,7 @@
 set(work "${CMAKE_CURRENT_BINARY_DIR}/pruning-cli-fixtures")
 execute_process(COMMAND "${PRUNING}" --version RESULT_VARIABLE result OUTPUT_VARIABLE version
     OUTPUT_STRIP_TRAILING_WHITESPACE)
-if(NOT result EQUAL 0 OR NOT version STREQUAL "Stable-Decomposition ${VERSION}")
+if(NOT result EQUAL 0 OR NOT version STREQUAL "lopper ${VERSION}")
     message(FATAL_ERROR "Unexpected pruning version: ${version}")
 endif()
 file(MAKE_DIRECTORY "${work}")
@@ -36,6 +36,30 @@ foreach(kind input output)
         endif()
     endif()
 endforeach()
+# Report actual stage activation, including zero budgets and the master gate.
+foreach(mode default stages_off zero_rounds master_off)
+    set(stage_flags)
+    if(mode STREQUAL "stages_off")
+        set(stage_flags --no-composition-certificates --no-composition-seeds)
+    elseif(mode STREQUAL "zero_rounds")
+        set(stage_flags --composition-lowering --complement-orbit-generators
+                        --composition-nilpotent-rounds 0 --composition-orbit-rounds 0)
+    elseif(mode STREQUAL "master_off")
+        set(stage_flags --no-composition-generators)
+    endif()
+    execute_process(COMMAND "${PRUNING}" "${input}" -e 0 --profile --no-output ${stage_flags}
+        RESULT_VARIABLE result OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 30)
+    if(NOT result EQUAL 0 OR NOT stdout MATCHES "composition_lowering=0"
+            OR NOT stdout MATCHES "complement_orbit_generators=0")
+        message(FATAL_ERROR "Inactive searches reported on (${mode}): ${stdout}\n${stderr}")
+    endif()
+    if(mode STREQUAL "stages_off" OR mode STREQUAL "master_off")
+        if(NOT stdout MATCHES "composition_certificates=0 composition_lowering=0 composition_seeds=0"
+                OR stdout MATCHES "Actual End dimension:")
+            message(FATAL_ERROR "All-disabled composition still prepared actions: ${stdout}")
+        endif()
+    endif()
+endforeach()
 if(WITH_AIDA)
     file(READ "${work}/results/pruned_decomposition_comparison.txt" report)
     if(NOT report MATCHES "Summands with matching graded Betti signatures: 2")
@@ -47,6 +71,18 @@ if(WITH_AIDA)
     endif()
 endif()
 # Round-trip the newly written SCC without writing an additional file.
+foreach(scaled IN ITEMS 0 1)
+    if(scaled)
+        set(scale_flag --scaled-seeds)
+    else()
+        set(scale_flag --no-scaled-seeds)
+    endif()
+    execute_process(COMMAND "${PRUNING}" "${input}" --epsilon 0 --profile --no-output ${scale_flag}
+        RESULT_VARIABLE result OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 30)
+    if(NOT result EQUAL 0 OR NOT stdout MATCHES "scaled-seeds=${scaled}")
+        message(FATAL_ERROR "Seed scaling CLI switch failed: ${stdout}\n${stderr}")
+    endif()
+endforeach()
 execute_process(COMMAND "${PRUNING}" "${output}" --epsilon 0 --no-output
     RESULT_VARIABLE result OUTPUT_QUIET ERROR_VARIABLE stderr TIMEOUT 30)
 if(NOT result EQUAL 0)
@@ -127,11 +163,34 @@ if(EXISTS "${work}/comparison.scc")
 endif()
 
 # Exercise the empty case and the multiplicity cutoff on minimized outputs.
-execute_process(COMMAND "${PRUNING}" "${input}" -e 0.5 --all-optimizations --parallel-i --parallel-k
+execute_process(COMMAND "${PRUNING}" "${input}" -e 0.5
     --threads 4 --profile --no-output
     RESULT_VARIABLE result OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 30)
-if(NOT result EQUAL 0 OR NOT stdout MATCHES "update_i_target=0 minimize_i_target=0 parallel_i=1 parallel_k=1")
+if(NOT result EQUAL 0 OR NOT stdout MATCHES "update_i_target=0 parallel_i=1 parallel_k=1 filter_k_images=1"
+    OR NOT stdout MATCHES "amortize_i_reductions=1")
     message(FATAL_ERROR "Parallel fixed-target I CLI failed: ${stdout}\n${stderr}")
+endif()
+execute_process(COMMAND "${PRUNING}" "${input}" -e 0.5 --no-amortize-i-reductions
+    --threads 4 --profile --no-output
+    RESULT_VARIABLE result OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 30)
+if(NOT result EQUAL 0 OR NOT stdout MATCHES "amortize_i_reductions=0")
+    message(FATAL_ERROR "Per-map I minimization comparison switch failed: ${stdout}\n${stderr}")
+endif()
+execute_process(COMMAND "${PRUNING}" "${input}" -e 0.5 --update-i-target
+    --threads 4 --profile --no-output
+    RESULT_VARIABLE result OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 30)
+if(NOT result EQUAL 0 OR NOT stdout MATCHES "update_i_target=1 parallel_i=0 parallel_k=1")
+    message(FATAL_ERROR "Automatic Fast I parallelism failed: ${stdout}\n${stderr}")
+endif()
+execute_process(COMMAND "${PRUNING}" "${input}" -e 0.5 --threads 1 --profile --no-output
+    RESULT_VARIABLE result OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 30)
+if(NOT result EQUAL 0 OR NOT stdout MATCHES "threads=1" OR NOT stdout MATCHES "parallel_i=0 parallel_k=0")
+    message(FATAL_ERROR "Global serial mode failed: ${stdout}\n${stderr}")
+endif()
+execute_process(COMMAND "${PRUNING}" "${input}" -e 0.5 --all-optimizations --no-filter-k-images --profile --no-output
+    RESULT_VARIABLE result OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 30)
+if(NOT result EQUAL 0 OR NOT stdout MATCHES "filter_k_images=0")
+    message(FATAL_ERROR "K image filter could not be disabled: ${stdout}\n${stderr}")
 endif()
 
 foreach(k 0 2 4 5)

@@ -1,11 +1,16 @@
 cmake_minimum_required(VERSION 3.28)
-project(stable-decomposition VERSION 0.3.0 LANGUAGES CXX)
+project(lopper VERSION 0.3.0 LANGUAGES CXX)
 # C++ standard (overridable on the command line for testing newer standards).
 # Kept at 17 to match AIDA and Persistence-Algebra.
 if(NOT DEFINED CMAKE_CXX_STANDARD)
     set(CMAKE_CXX_STANDARD 17)
 endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+set(PRUNING_PARAMETER_COUNT 2 CACHE STRING "Number of parameters accepted by the pruning CLI")
+if(NOT PRUNING_PARAMETER_COUNT MATCHES "^[1-9][0-9]*$")
+    message(FATAL_ERROR "PRUNING_PARAMETER_COUNT must be a positive integer")
+endif()
 
 # Keep storage consistent in the CLI, tests, and embedded AIDA sources.
 option(GRLINA_USE_COMPACT_COLUMNS "Use compact columns instead of std::vector columns" ON)
@@ -40,12 +45,20 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.30)
 endif()
 find_package(Boost REQUIRED COMPONENTS timer graph)
 
-# Reuse AIDA's parser dependency and call its library directly when available.
+# CLI11 is required independently of the optional AIDA integration.
 set(AIDA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../AIDA" CACHE PATH "AIDA checkout")
-find_path(CLI11_INCLUDE_DIR CLI11.hpp HINTS "${AIDA_DIR}/include" REQUIRED)
-option(PRUNING_WITH_AIDA "Enable direct AIDA decomposition comparison" ON)
-if(PRUNING_WITH_AIDA)
+find_path(CLI11_INCLUDE_DIR NAMES CLI11.hpp CLI/CLI.hpp HINTS "${AIDA_DIR}/include" REQUIRED)
+option(PRUNING_WITH_AIDA "Use AIDA when available; OFF opts out" ON)
+set(PRUNING_AIDA_ENABLED OFF)
+if(NOT PRUNING_WITH_AIDA)
+    message(STATUS "AIDA support: disabled by PRUNING_WITH_AIDA=OFF")
+elseif(EXISTS "${AIDA_DIR}/CMakeLists.txt" AND EXISTS "${AIDA_DIR}/include/aida_interface.hpp")
+    set(PRUNING_AIDA_ENABLED ON)
+    message(STATUS "AIDA support: enabled (${AIDA_DIR})")
+    set(AIDA_PARAMETER_COUNT ${PRUNING_PARAMETER_COUNT})
     add_subdirectory("${AIDA_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/aida" EXCLUDE_FROM_ALL)
+else()
+    message(STATUS "AIDA support: unavailable (no AIDA checkout at ${AIDA_DIR})")
 endif()
 
 # Include directories
@@ -84,12 +97,13 @@ target_include_directories(stable_pruning SYSTEM PRIVATE "${CLI11_INCLUDE_DIR}")
 target_compile_definitions(stable_pruning PRIVATE PRUNING_VERSION="${PROJECT_VERSION}")
 target_compile_definitions(stable_pruning PUBLIC GRLINA_USE_COMPACT_COLUMNS=$<BOOL:${GRLINA_USE_COMPACT_COLUMNS}>)
 add_library(pruning_cli STATIC src/cli.cpp)
+target_compile_definitions(pruning_cli PUBLIC PRUNING_PARAMETER_COUNT=${PRUNING_PARAMETER_COUNT})
 target_link_libraries(pruning_cli PUBLIC stable_pruning)
 if(APPLE)
     target_compile_definitions(pruning_cli PRIVATE GRLINA_HILBERT_CORETEXT)
     target_link_libraries(pruning_cli PRIVATE "-framework CoreText" "-framework CoreGraphics" "-framework CoreFoundation")
 endif()
-if(PRUNING_WITH_AIDA)
+if(PRUNING_AIDA_ENABLED)
     target_link_libraries(pruning_cli PRIVATE aida_static)
     target_include_directories(pruning_cli BEFORE PRIVATE "${AIDA_DIR}/include" "${AIDA_DIR}/src")
     target_compile_definitions(pruning_cli PUBLIC PRUNING_WITH_AIDA=1)
@@ -99,17 +113,21 @@ if(PRUNING_WITH_AIDA)
     target_link_libraries(pruning_experiment PRIVATE stable_pruning aida_static)
     target_include_directories(pruning_experiment BEFORE PRIVATE "${AIDA_DIR}/include" "${AIDA_DIR}/src")
 endif()
-add_executable(pruning main.cpp)
-set_target_properties(pruning PROPERTIES DEBUG_POSTFIX ${CMAKE_DEBUG_POSTFIX})
-target_link_libraries(pruning PRIVATE pruning_cli)
+add_executable(lopper main.cpp)
+set_target_properties(lopper PROPERTIES DEBUG_POSTFIX ${CMAKE_DEBUG_POSTFIX})
+target_link_libraries(lopper PRIVATE pruning_cli)
 
-# Explicit benchmark target; no AIDA dependency or generated output modules.
+# Archived mask-protocol worker, retained only for historical replays.
+# Current named-switch benchmarks run lopper directly.
 add_executable(pruning_optimization_worker EXCLUDE_FROM_ALL experiments/support/optimization_runtime.cpp)
 target_link_libraries(pruning_optimization_worker PRIVATE stable_pruning)
 
 # Torus runtime trace through the same pruning entry point as the CLI.
 add_executable(pruning_torus_runtime EXCLUDE_FROM_ALL experiments/support/torus_runtime.cpp)
 target_link_libraries(pruning_torus_runtime PRIVATE stable_pruning)
+
+add_executable(pruning_random_runtime EXCLUDE_FROM_ALL experiments/support/random_generator_runtime.cpp)
+target_link_libraries(pruning_random_runtime PRIVATE stable_pruning)
 
 # Render input Hilbert functions without pruning or materializing the full induced grid.
 add_executable(experiment_hilbert EXCLUDE_FROM_ALL experiments/support/plot_input.cpp)
@@ -133,6 +151,11 @@ target_link_libraries(end_quotient_benchmark PRIVATE stable_pruning)
 # Tests (optional)
 include(CTest)
 if(BUILD_TESTING)
+    add_test(NAME pruning_aida_configuration COMMAND ${CMAKE_COMMAND}
+        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR} -DAIDA=${AIDA_DIR} -DCLI11=${CLI11_INCLUDE_DIR}
+        -DALGEBRA=${PERSISTENCE_ALGEBRA_DIR}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/functional/aida_configuration.cmake)
+    set_tests_properties(pruning_aida_configuration PROPERTIES TIMEOUT 60)
     add_executable(pruning_optimizations_test tests/functional/pruning_optimizations_test.cpp)
     target_link_libraries(pruning_optimizations_test PRIVATE stable_pruning)
     target_compile_definitions(pruning_optimizations_test PRIVATE
@@ -152,10 +175,16 @@ if(BUILD_TESTING)
     add_test(NAME csc_pruning_boundary COMMAND csc_pruning_boundary_test)
     add_executable(hilbert_plot_test tests/functional/hilbert_plot_test.cpp)
     add_test(NAME hilbert_plot COMMAND hilbert_plot_test)
-    add_test(NAME pruning_cli_outputs COMMAND ${CMAKE_COMMAND}
-        -DPRUNING=$<TARGET_FILE:pruning> -DWITH_AIDA=${PRUNING_WITH_AIDA} -DVERSION=${PROJECT_VERSION}
-        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/functional/cli_outputs.cmake)
-    set_tests_properties(pruning_cli_outputs PROPERTIES TIMEOUT 180)
+    if(PRUNING_PARAMETER_COUNT EQUAL 2)
+        add_test(NAME pruning_cli_outputs COMMAND ${CMAKE_COMMAND}
+            -DPRUNING=$<TARGET_FILE:lopper> -DWITH_AIDA=${PRUNING_AIDA_ENABLED} -DVERSION=${PROJECT_VERSION}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/functional/cli_outputs.cmake)
+        set_tests_properties(pruning_cli_outputs PROPERTIES TIMEOUT 180)
+    endif()
+    add_test(NAME pruning_dimension_cli COMMAND ${CMAKE_COMMAND}
+        -DPRUNING=$<TARGET_FILE:lopper> -DPARAMETERS=${PRUNING_PARAMETER_COUNT} -DWITH_AIDA=${PRUNING_AIDA_ENABLED}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/functional/dimension_cli.cmake)
+    set_tests_properties(pruning_dimension_cli PROPERTIES TIMEOUT 120)
     add_executable(compare_pruning tests/functional/compare_pruning.cpp)
     target_link_libraries(compare_pruning PRIVATE stable_pruning)
     target_compile_definitions(compare_pruning PRIVATE
@@ -180,10 +209,12 @@ if(BUILD_TESTING AND doctest_FOUND)
     target_compile_definitions(tests PRIVATE
         PRUNING_TEST_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/test_presentations")
     doctest_discover_tests(tests)
-    add_test(NAME pruning_requires_input COMMAND $<TARGET_FILE:pruning>)
+    add_test(NAME pruning_requires_input COMMAND $<TARGET_FILE:lopper>)
     set_tests_properties(pruning_requires_input PROPERTIES WILL_FAIL TRUE)
-    add_test(NAME pruning_epsilon_cli COMMAND ${CMAKE_COMMAND}
-        -DPRUNING=$<TARGET_FILE:pruning> -DINPUT=${CMAKE_SOURCE_DIR}/test_presentations/test1.scc
-        -P ${CMAKE_SOURCE_DIR}/tests/functional/epsilon_cli.cmake)
-    set_tests_properties(pruning_epsilon_cli PROPERTIES TIMEOUT 120)
+    if(PRUNING_PARAMETER_COUNT EQUAL 2)
+        add_test(NAME pruning_epsilon_cli COMMAND ${CMAKE_COMMAND}
+            -DPRUNING=$<TARGET_FILE:lopper> -DINPUT=${CMAKE_SOURCE_DIR}/test_presentations/test1.scc
+            -P ${CMAKE_SOURCE_DIR}/tests/functional/epsilon_cli.cmake)
+        set_tests_properties(pruning_epsilon_cli PROPERTIES TIMEOUT 120)
+    endif()
 endif()

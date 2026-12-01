@@ -30,7 +30,7 @@ def plot_pointset(path, row, output):
     figure = plt.figure(figsize=(12, 8) if dimension == 4 else (8, 7), layout="constrained")
     try:
         figure.suptitle(row.get("dataset", Path(row["scc"]).stem) + f" — {n} points in R{dimension}", fontsize=15)
-        options = dict(c=density, cmap="viridis", vmin=0, vmax=1, s=14, linewidths=0)
+        options = dict(c=density, cmap="viridis", vmin=0, vmax=1, s=min(14, max(0.6, 14000 / n)), linewidths=0)
         axes = []
         if dimension == 3:
             axis = figure.add_subplot(projection="3d")
@@ -47,7 +47,8 @@ def plot_pointset(path, row, output):
                 axis.set(xlabel=f"x{i+1}", ylabel=f"x{j+1}", aspect="equal")
                 axis.grid(alpha=0.2)
                 axes.append(axis)
-        figure.colorbar(cloud, ax=axes, shrink=0.8, label="Normalised KDE (higher = denser)")
+        density_label = "Normalised log KDE" if row.get("density_transform") == "log" else "Normalised KDE"
+        figure.colorbar(cloud, ax=axes, shrink=0.8, label=density_label + " (higher = denser)")
         output.parent.mkdir(parents=True, exist_ok=True)
         figure.savefig(output, dpi=180, facecolor="white", bbox_inches="tight")
     finally:
@@ -73,19 +74,25 @@ article{{background:white;border:1px solid #d8dee6;border-radius:8px;padding:16p
 figure{{margin:12px 0 0}}img{{display:block;width:100%;height:auto}}figcaption,.meta{{color:#435164}}
 </style>
 <h1>{title}: input pictures</h1>
-<p>{len(records)} input modules, before pruning. The same inputs are used at every epsilon and optimization setting.</p>
+<p>{len(records)} inputs, before pruning. Point-set-only bundles have no presentations yet.</p>
 <p><strong>Point sets:</strong> spatial coordinates have been translated and isotropically scaled so the largest
-coordinate range is one. Colour shows normalised Gaussian KDE, with yellow indicating higher density.
+coordinate range is one, except the two large hypoxic clouds, whose new inputs retain original CSV units.
+Colour shows the normalised density coordinate named in each caption, with yellow indicating higher density.
 Immune cells are shown in 2D; clusters, tori and S2 are shown in 3D.
 All points are included. Sample numbers identify RNG seeds; the original seed is recorded in each caption.</p>
 <p><strong>Hilbert functions:</strong> dim H<sub>k</sub>(r,t) over F₂ for the sublevel Delaunay–Čech bifiltration.
-X is minimum enclosing ball radius; Y is negative normalised KDE, with higher density entering first near −1.
+X is minimum enclosing ball radius; Y is negative normalised KDE or log KDE as recorded in each caption,
+with higher density entering first near −1.
 White means dimension zero; positive dimensions use logarithmic blue colours. Each plot has its own radius extent
 and colour maximum. Values are exact at 1000 × 700 sampled coordinates, using the complete projective resolution;
 very narrow features can fall between samples.</p>
 <p>Torus bandwidths are selected for each cloud by leave-one-out Gaussian likelihood
 over 25 logarithmically spaced widths from 0.1 to 2.0 in original spatial units.
-Clusters and S2 use 0.2 in original units; immune cells use 0.05 in scaled coordinates.
+Above 4096 points, the mean leave-one-out score uses 1024 deterministic query points,
+each evaluated against all other points. Automatic KDE evaluation uses a ball tree above
+4096 points (relative density tolerance 10⁻⁶); smaller clouds use exact pairwise evaluation.
+Clusters and S2 use 0.2 in original units; small immune clouds use 0.05 in scaled coordinates.
+New large hypoxic inputs use bandwidth 120 in original units and log density, matching the paper's Region 1 module.
 The final KDE includes self-contributions; bandwidth selection excludes them.
 Captions give the actual h and hL in original spatial units (including any command-line override),
 where L is the spatial scale. Click pictures for full resolution.
@@ -100,9 +107,13 @@ where L is the spatial scale. Click pictures for full resolution.
         for row in selected:
             name = escape(Path(row["scc"]).stem)
             sample = f" · sample {row['seed']} (RNG {row['rng_seed']})" if row["seed"] else ''
-            method = {"loo_cv": "leave-one-out selection", "override": "manual override"}.get(row.get("kde_bandwidth_method"), "fixed bandwidth")
+            method = {"loo_cv": "leave-one-out selection", "sampled_loo_cv": "leave-one-out selection (1024 queries, all reference points)",
+                      "override": "manual override"}.get(row.get("kde_bandwidth_method"), "fixed bandwidth")
+            units = "original" if row.get("spatial_units") == "original" else "scaled"
+            density_scale = "log KDE" if row.get("density_transform") == "log" else "KDE (linear)"
             page.append(f'''<article><h3>{name}</h3><div class="meta">n = {row['n_points']} · H{row['homology']}{sample}<br>
-KDE h = {float(row['kde_bandwidth']):.8g} (scaled); hL = {float(row['kde_bandwidth'])*float(row['spatial_scale']):.8g} (original) · {method}
+KDE h = {float(row['kde_bandwidth']):.8g} ({units}); hL = {float(row['kde_bandwidth'])*float(row['spatial_scale']):.8g} (original) · {method}<br>
+Density coordinate: negative normalised {density_scale}
 </div><div class="plots">''')
             if row.get("generation_status") != "ok":
                 page.append(f'<p>Presentation generation: {escape(row.get("generation_status", "unknown"))}. {escape(row.get("error", ""))}</p>')
@@ -115,11 +126,12 @@ KDE h = {float(row['kde_bandwidth']):.8g} (scaled); hL = {float(row['kde_bandwid
     (output / "index.html").write_text('\n'.join(page))
 
 
-def plot_experiment(experiment=None, bundle=DATA, renderer=ROOT / "build/experiment_hilbert"):
+def plot_experiment(experiment=None, bundle=DATA, renderer=ROOT / "build/experiment_hilbert", *,
+                    pointsets_only=False, largest_only=False):
     output = bundle / "pictures"
-    if not renderer.is_file():
+    if not pointsets_only and not renderer.is_file():
         raise SystemExit("Build the Hilbert renderer first: cmake --build build --target experiment_hilbert -j 2")
-    renderer_hash = hashlib.sha256(renderer.read_bytes()).hexdigest()
+    renderer_hash = "" if pointsets_only else hashlib.sha256(renderer.read_bytes()).hexdigest()
     point_renderer_hash = hashlib.sha256(inspect.getsource(plot_pointset).encode()).hexdigest()
     with (bundle / "manifest.csv").open(newline="") as stream:
         all_inputs = list(csv.DictReader(stream))
@@ -127,6 +139,10 @@ def plot_experiment(experiment=None, bundle=DATA, renderer=ROOT / "build/experim
     if experiment:
         inputs = select_samples(inputs, RUNTIME_SIZES if experiment == "runtime" else OPTIMIZATION_SIZES,
                                 include_large_immune=experiment == "runtime")
+    if largest_only:
+        largest = {family: max(int(row["n_points"]) for row in inputs if row["family"] == family)
+                   for family in {row["family"] for row in inputs}}
+        inputs = [row for row in inputs if int(row["n_points"]) == largest[row["family"]]]
     output.mkdir(parents=True, exist_ok=True)
     previous = {}
     if (output / "index.csv").is_file():
@@ -148,14 +164,16 @@ def plot_experiment(experiment=None, bundle=DATA, renderer=ROOT / "build/experim
             plotted.add(source)
             record = dict(row, pointset_image=picture.as_posix(), image="", renderer_sha256=renderer_hash,
                           point_renderer_sha256=point_renderer_hash)
-            if row["generation_status"] == "ok":
+            if not pointsets_only and row["generation_status"] == "ok":
                 presentation = bundle / row["scc"]
                 if hashlib.sha256(presentation.read_bytes()).hexdigest() != row["scc_sha256"]:
                     raise ValueError(f"Presentation hash differs from manifest: {presentation}")
                 image_path = Path(row["family"]) / f"{stem}.png"
                 if (not (output / image_path).is_file() or old.get("scc_sha256") != row["scc_sha256"]
                         or old.get("renderer_sha256") != renderer_hash):
-                    result = subprocess.run([str(renderer), str(presentation), str(output / image_path)],
+                    labels = (["Radius (original units)", "Normalized log KDE"]
+                              if row.get("spatial_units") == "original" and row.get("density_transform") == "log" else [])
+                    result = subprocess.run([str(renderer), str(presentation), str(output / image_path), *labels],
                                             capture_output=True, text=True, timeout=180, check=True)
                     metrics = json.loads(result.stdout)
                 else:
@@ -199,9 +217,12 @@ if __name__ == "__main__":
     parser.add_argument("--experiment", choices=("runtime", "optimizations"), help="Optional experiment subset; default: all shared inputs")
     parser.add_argument("--data-dir", type=Path, default=DATA)
     parser.add_argument("--hilbert-renderer", type=Path, default=ROOT / "build/experiment_hilbert")
+    parser.add_argument("--pointsets-only", action="store_true", help="Plot clouds without a Hilbert renderer or presentations")
+    parser.add_argument("--largest-only", action="store_true", help="Plot only the largest point count in each family")
     parser.add_argument("--self-check", action="store_true", help="Check the renderer on small 2D/3D/4D clouds")
     args = parser.parse_args()
     if args.self_check:
         self_check()
     else:
-        plot_experiment(args.experiment, args.data_dir.resolve(), args.hilbert_renderer.resolve())
+        plot_experiment(args.experiment, args.data_dir.resolve(), args.hilbert_renderer.resolve(),
+                        pointsets_only=args.pointsets_only, largest_only=args.largest_only)

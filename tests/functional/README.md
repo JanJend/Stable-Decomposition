@@ -15,6 +15,35 @@ ctest --test-dir build --output-on-failure
 The `tests` target and its associated CLI checks require doctest. The standalone
 solution, comparison, storage, plotting, and CLI output tests do not.
 
+## ThreadSanitizer
+
+Use a separate build directory and a compiler with a working ThreadSanitizer
+runtime. On macOS 26.4 and later, older Apple Clang runtimes can crash before
+`main()` while inspecting the dynamic loader. LLVM 22.1.8 includes the
+[upstream fix](https://github.com/llvm/llvm-project/pull/188913). This startup
+failure also occurs in a program that only starts and joins an empty thread.
+
+From the repository root, replace `/path/to/llvm` with the toolchain directory:
+
+```sh
+cmake -S . -B build-tsan \
+  -DCMAKE_CXX_COMPILER=/path/to/llvm/bin/clang++ \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  '-DCMAKE_CXX_FLAGS=-fsanitize=thread -fno-omit-frame-pointer' \
+  -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread \
+  -DCMAKE_DISABLE_FIND_PACKAGE_OpenMP=TRUE \
+  -DPRUNING_WITH_AIDA=OFF -DBUILD_TESTING=ON
+cmake --build build-tsan -j 4
+TSAN_OPTIONS='halt_on_error=1:abort_on_error=0:external_symbolizer_path=/path/to/llvm/bin/llvm-symbolizer' \
+  ctest --test-dir build-tsan --output-on-failure -j 1
+```
+
+The standard C++ worker paths are instrumented, including the concurrent
+End_0/quotient solves, left/right composition searches, and product batches.
+The optimization test compares serial and threaded results, tests supplied and
+lazy quotient coordinates, and checks partial product/visit budgets. A detected
+race fails the test; the commands do not install race suppressions.
+
 ## Comparing the two pruning implementations
 
 From the Stable-Decomposition directory:

@@ -2,13 +2,68 @@
 
 #include "progress.hpp"
 #include <grlina/hom_generators.hpp>
+#include <atomic>
 #include <utility>
+#include <unordered_map>
 #include <vector>
 
 namespace stable_decomposition {
 
 using PruningCoefficients = graded_linalg::SparseMatrix<std::ptrdiff_t,
     graded_linalg::DefaultSparseStorage<std::ptrdiff_t>>;
+
+// A cheap sufficient membership test for the growing K image sum over F_2.
+// Equal supports at incomparable degrees must survive. Physical degrees also
+// make the test valid when matrices use different coordinate grids.
+template<class Matrix>
+class PruningImageColumns {
+    using Index = graded_linalg::matrix_index_t<Matrix>;
+    using Column = std::vector<Index>;
+    using Degree = typename Matrix::degree_type;
+    struct Hash {
+        std::size_t operator()(const Column& column) const {
+            std::size_t hash = 0;
+            for (auto row : column)
+                hash ^= std::hash<Index>{}(row) + std::size_t(0x9e3779b9) + (hash << 6) + (hash >> 2);
+            return hash;
+        }
+    };
+    std::unordered_map<Column, std::vector<Degree>, Hash> seen_;
+    bool insert(const Column& column, const Degree& degree) {
+        auto& degrees = seen_[column];
+        for (const auto& earlier : degrees)
+            if (graded_linalg::Degree_traits<Degree>::smaller_equal(earlier, degree)) return false;
+        degrees.erase(std::remove_if(degrees.begin(), degrees.end(), [&](const Degree& later) {
+            return graded_linalg::Degree_traits<Degree>::smaller_equal(degree, later);
+        }), degrees.end());
+        degrees.push_back(degree);
+        return true;
+    }
+public:
+    void seed(const Matrix& matrix) {
+        for (Index j = 0; j < matrix.get_num_cols(); ++j)
+            if (!matrix.column(j).empty())
+                insert(matrix.get_col(j), graded_linalg::geometric_degree(matrix, matrix.col_degrees[j]));
+    }
+    std::size_t append(const Matrix& image, Matrix& sum, PruningProfile* profile = nullptr) {
+        std::size_t zeros = 0, duplicates = 0, retained = 0;
+        for (Index j = 0; j < image.get_num_cols(); ++j) {
+            if (image.column(j).empty()) { ++zeros; continue; }
+            const auto column = image.get_col(j);
+            const auto degree = graded_linalg::geometric_degree(image, image.col_degrees[j]);
+            if (!insert(column, degree)) { ++duplicates; continue; }
+            sum.append_column(column, degree);
+            ++retained;
+        }
+        if (profile) {
+            profile->k_image_columns += image.get_num_cols();
+            profile->k_zero_columns += zeros;
+            profile->k_duplicate_columns += duplicates;
+            profile->k_retained_columns += retained;
+        }
+        return retained;
+    }
+};
 
 // Store common modules once, rather than grades and empty columns for every map.
 // A returned map owns its temporary lift; concurrent readers do not share caches.
@@ -46,9 +101,9 @@ public:
  * End_d_0 first supplies representatives f_j of a vector-space basis of Q.
  * Composition gives the actions e * [f] = [e(delta) o f] and [f] * e = [f o e].
  * Nilpotent reduction first certifies elementary lowering factorizations,
- * then samples lowering actions. Small ordinary seeds are skipped when direct
- * certificates fill the nilpotent allowance. Complement-orbit then tries sums
- * of remaining nonpivot maps. A nilpotent-ideal certificate permits stopping
+ * then optionally samples lowering actions. Independently switched structured
+ * and broad action searches retain sums and sample ordinary End_0 actions;
+ * these searches do not require the nilpotent ideal. The shared certificate permits stopping
  * at any point; shared quotient coordinates are prepared only when needed.
  * Return coefficient columns for the left I and right K generating families;
  * their classes generate Q. profile only records dimensions
@@ -63,29 +118,47 @@ pruning_composition_coefficients(
     graded_linalg::HomAlgorithm hom_algorithm = graded_linalg::HomAlgorithm::optimised,
     PruningProfile* profile = nullptr, bool full_end_space = false,
     const graded_linalg::CompositionGeneratorOptions& generator_options = {},
-    bool single_solve_quotient = true) {
+    bool q_direct = true, int threads = 1) {
     auto source = eta.domain()->presentation();
     source.compute_rows_forward();
     const auto& target = eta.target()->presentation();
-    auto endomorphism_basis = measure(profile, &PruningProfile::end0, [&] {
-        return graded_linalg::hom_space_coefficients(source, source, hom_algorithm);
+    if (threads < 1) throw std::invalid_argument("Thread count must be positive");
+    const bool direct = !full_end_space && q_direct &&
+        hom_algorithm == graded_linalg::HomAlgorithm::optimised;
+    const int end_threads = std::max(1, threads / 2);
+    auto solve_end = [&] {
+        return measure(profile, &PruningProfile::end0, [&] {
+            return graded_linalg::hom_space_coefficients(source, source, hom_algorithm, false, end_threads);
+        });
+    };
+    // Both solves read the presentations. Composition is the first stage that
+    // needs E; even the older quotient can compute its shifted Hom before E.
+    auto pending = threads > 1 ? std::async(std::launch::async, solve_end)
+        : std::future<PruningCoefficients>{};
+    auto quotient = measure(profile, &PruningProfile::hom_quotient, [&] {
+        const int workers = threads > 1 ? threads - end_threads : 1;
+        return direct ? graded_linalg::End_d_0_coefficients(eta, hom_algorithm, workers)
+            : graded_linalg::EndQuotientCoefficients<PruningCoefficients>{
+                graded_linalg::hom_space_coefficients(source, target, hom_algorithm, false, workers),
+                PruningCoefficients(0, std::ptrdiff_t(source.get_num_rows()) * target.get_num_rows())};
     });
-    using Coefficients = decltype(endomorphism_basis);
-    // Keep E for the actions; A-1/2 computes Q with the single-solve routine.
-    // Algorithms A/B still use two Hom solves, so reuse E for those.
-    auto quotient = measure(profile, &PruningProfile::hom_quotient, [&] { return full_end_space
-        ? graded_linalg::EndQuotientCoefficients<Coefficients>{
-            graded_linalg::hom_space_coefficients(source, target, hom_algorithm),
-            Coefficients(0, endomorphism_basis.get_num_rows())}
-        : single_solve_quotient && hom_algorithm == graded_linalg::HomAlgorithm::optimised
-            ? graded_linalg::End_d_0_coefficients(eta, hom_algorithm)
-            : graded_linalg::End_d_0_coefficients(eta, endomorphism_basis, hom_algorithm); });
+    auto endomorphism_basis = pending.valid() ? pending.get() : solve_end();
+    if (!direct && !full_end_space) {
+        measure(profile, &PruningProfile::hom_quotient, [&] {
+            quotient.subspace = endomorphism_basis;
+            graded_linalg::MapCoefficientContext<Matrix>(source, target, threads).normalize(quotient.subspace, threads);
+            graded_linalg::reduce_quotient_in_place(quotient.subspace, quotient.quotient, threads);
+        });
+    }
     auto selected = measure(profile, &PruningProfile::composition, [&] {
-        return graded_linalg::budgeted_composition_generators(
-            quotient.quotient, endomorphism_basis, quotient.subspace, source, target, generator_options);
+        return graded_linalg::budgeted_composition_generators<Matrix>(
+            quotient.quotient, endomorphism_basis, quotient.subspace, source, target, generator_options,
+            profile ? &profile->composition_statistics : nullptr, nullptr, threads);
     });
     if (profile) {
         profile->end_dimension = endomorphism_basis.get_num_cols();
+        profile->shift_image_dimension = quotient.subspace.get_num_cols();
+        profile->hom_dimension = quotient.quotient.get_num_cols() + quotient.subspace.get_num_cols();
         profile->original_maps = quotient.quotient.get_num_cols();
         profile->quotient_dimension = full_end_space ? 0 : quotient.quotient.get_num_cols();
         profile->i_maps = selected.first.get_num_cols();
@@ -104,44 +177,25 @@ pruning_composition_generators(
     graded_linalg::HomAlgorithm hom_algorithm = graded_linalg::HomAlgorithm::optimised,
     PruningProfile* profile = nullptr, bool full_end_space = false,
     const graded_linalg::CompositionGeneratorOptions& generator_options = {},
-    bool single_solve_quotient = true) {
+    bool q_direct = true, int threads = 1) {
     auto selected = pruning_composition_coefficients(eta, delta, hom_algorithm, profile,
-        full_end_space, generator_options, single_solve_quotient);
+        full_end_space, generator_options, q_direct, threads);
     return measure(profile, &PruningProfile::map_lifts, [&] { return std::make_pair(
         graded_linalg::homomorphisms_from_coefficients(selected.first, eta.domain(), eta.target()),
         graded_linalg::homomorphisms_from_coefficients(selected.second, eta.domain(), eta.target())); });
 }
 
-/** Select independent restrictions to the current generator basis, modulo
- * the fixed target submodule. Grade-aware normalization and independence
- * testing are shared algebra operations in Persistence-Algebra.
+/** Compatibility wrapper: pull back to the current generators, then push
+ * forward to the quotient by the fixed target submodule. The image-basis
+ * selection and bounded batching are owned by Persistence-Algebra.
  */
 template<class Matrix, class MapFamily>
 std::vector<std::size_t> pruning_adaptive_restriction(
     const MapFamily& maps,
-    const Matrix& source_generators, const Matrix& target_generators, int threads = 1) {
-    if (maps.empty() || source_generators.get_num_cols() == 0) return {};
-    const auto reducers = graded_linalg::prepare_target_relation_reducers(
-        target_generators, graded_linalg::geometric_col_degrees(source_generators), threads);
-    graded_linalg::CompositionCoefficientBasis span;
-    std::vector<std::size_t> selected;
-    // ponytail: 32 temporary restrictions per phase; retain only sparse pivots.
-    // Reduce in original order across batches to preserve the selected indices.
-    constexpr std::size_t batch_size = 32;
-    for (std::size_t begin = 0; begin < maps.size(); begin += batch_size) {
-        const auto count = std::min(batch_size, maps.size() - begin);
-        std::vector<graded_linalg::CompositionCoefficientBasis::Vector> columns(count);
-        graded_linalg::parallel_for(count, threads, [&](std::size_t i) {
-            auto restriction = maps[begin + i].generator_lift() * source_generators;
-            graded_linalg::normalize_map_modulo_target_relations(restriction, reducers);
-            for (std::ptrdiff_t c = 0; c < restriction.get_num_cols(); ++c)
-                for (auto row : restriction.column(c))
-                    columns[i].push_back(std::size_t(c) * restriction.get_num_rows() + row);
-        });
-        for (std::size_t i = 0; i < count; ++i)
-            if (span.insert(std::move(columns[i]))) selected.push_back(begin + i);
-    }
-    return selected;
+    const Matrix& source_generators, const Matrix& target_generators, int threads = 1,
+    const std::atomic<int>* thread_budget = nullptr) {
+    return graded_linalg::hom_image_basis_indices<Matrix>(maps, target_generators,
+        &source_generators, nullptr, threads, thread_budget);
 }
 
 // In one fixed parent, equality of stored generators is a sufficient certificate.

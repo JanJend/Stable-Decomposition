@@ -1,31 +1,33 @@
 #pragma once
 #include <grlina/hom_generators.hpp>
-#include <algorithm>
-#include <thread>
+#include <string>
 
 namespace stable_decomposition {
 
-// Optional optimizations default to on, except the experimental updated I target.
+// Named pruning steps default to on, except IFast and effective Parallelise.
 // Hom uses Algorithm A-1/2.
-// Dense pivots, fused I, deferred K minimization and throttled progress are unconditional.
+// PivotIndex, KDeferReduce and ProgressThrottle are unconditional.
 struct PruningOptions {
-    bool projected_preimages = true;
-    bool composition_generators = true; // Master switch for both independently enabled methods.
-    bool amortize_reductions = true;
+    bool proj_solve = true;
+    bool i_pre_int = true; // Fuse the preimage and intersection on I's free generators.
+    bool composition_generators = true; // Master switch for all composition stages.
+    bool k_batch = true;
+    bool k_filter = true; // Drop zero/graded-duplicate columns; batch by retained columns.
     graded_linalg::HomAlgorithm hom_algorithm = graded_linalg::HomAlgorithm::optimised;
-    bool adaptive_restriction = true; // Section 1.3: select independent restrictions at each pass start.
-    bool reuse_target_reductions = true;
-    bool single_solve_quotient = true; // A-1/2: eliminate unshiftable pairs in one Hom solve.
-    bool update_i_target = false; // Fast I: refresh eta(I) before each map, rather than once per pass.
-    bool minimize_i_target = false; // Redundant shifted generators are valid in the preimage solve.
-    bool parallel_i = false; // Fixed-target I only: intersect independent groups of constraints.
-    bool parallel_k = false; // Sum independent groups of images before the pass's single preimage.
+    bool restrict_maps = true; // Section 1.3: select independent restrictions at each pass start.
+    std::string k_selection = "auto"; // auto | always | never; global adaptive switch still takes precedence.
+    bool i_target_reuse = true;
+    bool q_direct = true; // A-1/2: eliminate unshiftable pairs in one Hom solve.
+    bool i_fast = false; // Fast I: refresh eta(I) before each map, rather than once per pass.
+    bool i_reduce_batch = true; // Exact cleanup at 2x generator growth and group/pass end.
     graded_linalg::CompositionGeneratorOptions composition_budget;
-    bool full_end_space = false; // Benchmark control: omit the quotient by eta End_0.
-    // Detect at runtime; fall back to one worker if the core count is unknown.
-    int threads = static_cast<int>(std::max(1u, std::thread::hardware_concurrency()));
+    bool thm32 = true; // Use Q = End_(2 epsilon) / eta End_0.
+    // Sole parallelism control: 1 is serial; >1 enables every compatible path.
+    int threads = 1;
+    bool parallel_i_enabled() const { return threads > 1 && !i_fast; }
+    bool parallel_k_enabled() const { return threads > 1; }
     bool composition_enabled() const {
-        return composition_generators && (composition_budget.nilpotent_reduction || composition_budget.complement_orbit);
+        return composition_generators && composition_budget.enabled();
     }
 };
 

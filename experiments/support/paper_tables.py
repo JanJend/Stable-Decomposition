@@ -2,11 +2,28 @@
 import csv
 import statistics
 
-from .scaling import SWITCHES
+from .scaling import BENCHMARK_SWITCHES as SWITCHES
 
 VARIANTS = ["baseline", *SWITCHES]
-LABELS = ["Base", "Proj", "Amort", "Full End", "Nilpotent", "Adaptive", "Reuse", "Orbit", "Direct Q", "Fast I"]
-SPEEDUP_NAMES = ["hom-quotient" if name == "full-end-space" else name for name in SWITCHES]
+LABELS = ["Base", "Thm32", "QDirect", "ProjSolve", "IPreInt", "Nilpotent",
+          "E0Orbit", "Restrict", "IFast", "Parallelise"]
+SPEEDUP_NAMES = list(SWITCHES)
+CUMULATIVE_VARIANTS = VARIANTS
+CUMULATIVE_LABELS = LABELS
+CUMULATIVE_CONFIGS = {"baseline": []}
+for step in SWITCHES:
+    # Parallelise measures the fixed-target loop, independently of IFast.
+    prefix = CUMULATIVE_CONFIGS["restrict"] if step == "parallelise" else list(CUMULATIVE_CONFIGS.values())[-1]
+    CUMULATIVE_CONFIGS[step] = [*prefix, step]
+
+
+def reference_variant(name):
+    if name == "baseline":
+        return None
+    if name == "parallelise":
+        return "restrict"
+    return CUMULATIVE_VARIANTS[CUMULATIVE_VARIANTS.index(name) - 1]
+
 ROW_END = " " + chr(92) * 2
 
 
@@ -101,7 +118,7 @@ def average_seeds(summaries, seed_counts):
     return result
 
 
-def write_reports(observations, directory, kind, *, seed_counts=None, generator_configs=None):
+def write_reports(observations, directory, kind, *, seed_counts=None, generator_configs=None, cumulative=False):
     if not observations:
         return
     groups = {}
@@ -116,7 +133,8 @@ def write_reports(observations, directory, kind, *, seed_counts=None, generator_
     cases = {}
     for row in summaries:
         cases.setdefault((row["dataset"], row["n_points"], row["homology"], row["epsilon_percent"], row["column_storage"]), {})[row["variant"]] = row
-    matrix, speedups, generators = [], [], []
+    matrix, speedups, generators, step_speedups = [], [], [], []
+    names = CUMULATIVE_VARIANTS if cumulative else VARIANTS
     for variants in cases.values():
         first = next(iter(variants.values()))
         fields = ("dataset", "family", "n_points", "column_storage", "generators", "relations", "epsilon_percent", "epsilon")
@@ -129,12 +147,19 @@ def write_reports(observations, directory, kind, *, seed_counts=None, generator_
                          completed=row["completed"], attempts=row["attempts"], status=row["status"])
         else:
             comparison = dict(entry)
-            comparison.update((column + "_speedup_percent", speedup_cell(variants.get(name), variants.get("baseline"))
+            if cumulative:
+                comparison.update((name + "_speedup_percent", speedup_cell(variants.get(names[0]), variants.get(name)))
+                                  for name in names[1:])
+                step_speedups.append(dict(entry, **{
+                    name + "_speedup_percent": speedup_cell(variants.get(reference_variant(name)), variants.get(name))
+                    for previous, name in zip(names, names[1:])}))
+            else:
+                comparison.update((column + "_speedup_percent", speedup_cell(variants.get(name), variants.get("baseline"))
                                if name == "full-end-space" else speedup_cell(variants.get("baseline"), variants.get(name)))
                               for name, column in zip(SWITCHES, SPEEDUP_NAMES))
             speedups.append(comparison)
             entry.update((name + "_seconds", cell(variants[name]) if name in variants else "pending")
-                         for name in VARIANTS)
+                         for name in names)
         matrix.append(entry)
         for name, settings in (generator_configs or {}).items():
             row = variants.get(name)
@@ -148,10 +173,14 @@ def write_reports(observations, directory, kind, *, seed_counts=None, generator_
         write_csv(directory / "generators.csv", generators)
         write_generator_latex(directory / "generators.tex", generators)
     write_csv(directory / "table.csv", matrix)
-    write_latex(directory / "table.tex", matrix, kind)
+    write_latex(directory / "table.tex", matrix, kind, cumulative=cumulative)
     if kind == "optimizations":
         write_csv(directory / "speedups.csv", speedups)
-        write_latex(directory / "speedups.tex", speedups, kind, percentages=True)
+        write_latex(directory / "speedups.tex", speedups, kind, percentages=True, cumulative=cumulative)
+    if step_speedups:
+        write_csv(directory / "step_speedups.csv", step_speedups)
+        write_latex(directory / "step_speedups.tex", step_speedups, kind, percentages=True,
+                    cumulative=True, incremental=True)
 
 
 def compact_cell(value, percentages=False):
@@ -175,27 +204,74 @@ def compact_cell(value, percentages=False):
     return (f"{number:+.3g}%" if percentages else f"{number:.3g}") + ("*" if "[" in value else "")
 
 
-def write_latex(path, matrix, kind, percentages=False):
+def write_latex(path, matrix, kind, percentages=False, cumulative=False, incremental=False, _columns=None):
+    # Keep every algorithm legible: continue wide comparisons in a second table.
+    if kind == "optimizations" and _columns is None:
+        names = ((CUMULATIVE_VARIANTS[1:] if percentages else CUMULATIVE_VARIANTS) if cumulative
+                 else (SPEEDUP_NAMES if percentages else VARIANTS))
+        labels = ((CUMULATIVE_LABELS[1:] if percentages else CUMULATIVE_LABELS) if cumulative
+                  else (["Quot" if name == "hom-quotient" else label for name, label in zip(names, LABELS[1:])]
+                        if percentages else LABELS))
+        if len(names) > 8:
+            parts = []
+            for first in range(0, len(names), 7):
+                write_latex(path, matrix, kind, percentages, cumulative, incremental,
+                            (names[first:first+7], labels[first:first+7], first // 7 + 1))
+                parts.append(path.read_text())
+            path.write_text("\n\n".join(parts))
+            return
     lines = ["% Generated automatically. All measured times are seconds.",
              "% Timeout is the process deadline, not a completed pruning time."]
-    if kind == "optimizations":
+    if cumulative:
+        names = CUMULATIVE_VARIANTS[1:] if percentages else CUMULATIVE_VARIANTS
+        labels = CUMULATIVE_LABELS[1:] if percentages else CUMULATIVE_LABELS
+        if _columns is not None:
+            names, labels, part = _columns
+        labels = [label if name == "baseline" else "+ " + label
+                  for name, label in zip(names, labels)]
+        caption = ("Cumulative optimization speedups (percent): 100*(previous step/current step - 1)."
+                   if incremental else "Cumulative optimization speedups (percent): 100*(Base/current step - 1)."
+                   if percentages else "Cumulative optimization runtimes (seconds).")
+        caption += (" Thm32, QDirect, ProjSolve, IPreInt, Nilpotent, E0Orbit, Restrict and IFast "
+                    "are added serially. Parallelise compares with Restrict using the requested workers and IFast off. "
+                    "Other optimizations retain fixed production settings; NilpotentSample and E0BroadOrbit stay off. "
+                    "Equal-weight means of seed medians; failed or pending seeds are retained. "
+                    "Epsilon is a percentage of each bounding-box side. -- means pending; n/a means unavailable; "
+                    "timeout means the process deadline; * marks partial repeats.")
+        if _columns is not None:
+            caption += f" Part {part}; the cumulative sequence continues across tables."
+        lines += [r"% Requires \usepackage{longtable}.",
+                  r"\begingroup\fontsize{8}{9.5}\selectfont",
+                  r"\setlength{\tabcolsep}{1pt}", r"\renewcommand{\arraystretch}{1.05}",
+                  r"\begin{longtable}{@{}lrr" + "r" * len(names) + "@{}}",
+                  r"\caption{" + latex(caption) + "}" + ROW_END, r"\hline",
+                  " & ".join(["Point set", "$n$", r"$\epsilon$ (\%)", *labels]) + ROW_END,
+                  r"\hline\endhead"]
+        suffix = "_speedup_percent" if percentages else "_seconds"
+        for entry in matrix:
+            values = [entry["family"], entry["n_points"], f"{entry['epsilon_percent']:g}"]
+            values += [compact_cell(entry[name + suffix], percentages) for name in names]
+            lines.append(" & ".join(latex(value) for value in values) + ROW_END)
+        lines += [r"\hline\end{longtable}", r"\endgroup"]
+    elif kind == "optimizations":
         names = SPEEDUP_NAMES if percentages else VARIANTS
         labels = (["Quot" if name == "hom-quotient" else label for name, label in zip(names, LABELS[1:])]
                   if percentages else LABELS)
+        if _columns is not None:
+            names, labels, part = _columns
         caption = ("Optimization speedups (percent) from the mean runtimes. "
                    "Quot = 100*(Full End/Base - 1); other columns = 100*(Base/Variant - 1)."
                    if percentages else "Optimization runtimes (seconds).")
-        caption += (" Direct Q uses the single-solve shift quotient; Base uses separate End0 and shifted-Hom solves. "
-                    "End0 is still computed separately when needed for module actions. "
-                    "Fast I refreshes the shift image of I before each map; Base fixes it per pass. "
-                    "Synthetic entries average the three seed medians; immune entries use one observed input. "
-                    "Epsilon scales each bounding-box side by its percentage. -- means pending; n/a means unavailable; "
-                    "* marks partial timing repeats. See summary.csv for failures.")
+        caption += (" Only the nine named lopper switches are compared. See run.json for explicit settings, "
+                    "summary.csv for failures, and the current explanation for defaults. "
+                    "Synthetic inputs average seed medians. -- means pending; * marks partial repeats.")
+        if _columns is not None:
+            caption += f" Part {part}; every algorithm has a separate column."
         headings = ["Point set", "$n$", r"$\epsilon$ (\%)", *labels]
         columns = "@{}lrr" + "r" * len(names) + "@{}"
         lines += ["% Standard table/tabular; no page rotation, resizing or geometry changes.",
                   "% Equal-weight mean of per-seed timing medians. A failed or missing seed is not silently omitted.",
-                  r"\begin{table}[tbp]", r"\centering", r"\begingroup\scriptsize",
+                  r"\begin{table}[tbp]", r"\centering", r"\begingroup\fontsize{8}{9.5}\selectfont",
                   r"\setlength{\tabcolsep}{0.3pt}", r"\renewcommand{\arraystretch}{1.05}",
                   r"\caption{" + latex(caption) + "}", r"\begin{tabular}{" + columns + "}", r"\hline",
                   " & ".join(headings) + ROW_END, r"\hline"]
@@ -207,7 +283,7 @@ def write_latex(path, matrix, kind, percentages=False):
         lines += [r"\hline", r"\end{tabular}", r"\endgroup", r"\end{table}", "% Column key:"]
         lines += ["% " + label + ": " + name for label, name in zip(labels, names)]
         lines += ["% Base: Hom quotient, A-1/2, optional switches off. Full End omits the quotient.",
-                  "% Dense pivots, fused I, deferred K minimization and throttled progress are always active."]
+                  "% PivotIndex, KDeferReduce and ProgressThrottle are always active; IPreInt is independently switched."]
     else:
         # The separate runtime experiment retains its per-input detailed tables.
         lines += ["% Requires \\usepackage{longtable}.", "% Medians across timing repeats; seeds remain separate."]

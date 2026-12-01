@@ -1,0 +1,2 @@
+/usr/bin/ar qc libpruning_cli.a CMakeFiles/pruning_cli.dir/src/cli.cpp.o
+/usr/bin/ranlib libpruning_cli.a

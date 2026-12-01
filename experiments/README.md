@@ -35,6 +35,34 @@ pruning uses the resulting shift `2*epsilon`.
 its separate manifest to a measurement command to use that bundle.
 `plot_pointsets.py` creates the shared input/Hilbert gallery.
 
+## Large synthetic 3D point sets
+
+Generate density-annotated point sets at 14 sizes, from 20 through **102400**
+points, in a separate experiment bundle:
+
+```sh
+python experiments/generate_data.py --families torus_gauss gauss_clust5 --seeds 42 \
+  --pointsets-only --output-dir experiments/data/large_synthetic_3d_seed42
+python experiments/plot_pointsets.py --pointsets-only --largest-only \
+  --data-dir experiments/data/large_synthetic_3d_seed42
+```
+
+`torus_gauss` uses Gaussian noise (sigma 0.27) and 3% clipped Cauchy outliers;
+`gauss_clust5` uses five Gaussian clusters in R3 and 5% clipped Cauchy outliers.
+The requested count includes outliers. The original three-cluster family is
+preserved. Files contain `x y z codensity`, and the manifest records seeds,
+normalization, bandwidths, density methods and hashes. The 28 seed-42 clouds
+are prepared; presentations are generated separately by omitting `--pointsets-only`.
+
+NumPy is required, with scikit-learn for automatic ball-tree KDE above 4096
+points (relative density tolerance 1e-6); Matplotlib creates the plots.
+Torus bandwidth selection above 4096 points uses 1024 deterministic LOO queries
+against all other points. Large plots pair a translucent 3D view with an XY
+projection, both coloured by normalized KDE. The projection draws denser
+points last; both views include every point. Open the bundle's
+`pictures/index.html` for the largest examples. Full sampling details are in
+[the sampling notes](HISTORY.md#large-synthetic-3d-point-sets-through-102400-points).
+
 ## Runtime
 
 ```sh

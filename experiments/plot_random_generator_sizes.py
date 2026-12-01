@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 
 from support import HERE
+from support.inputs import FAMILIES
 
 
 def plot(rows):
@@ -13,7 +14,7 @@ def plot(rows):
     from matplotlib.ticker import FuncFormatter, LogLocator, NullFormatter, ScalarFormatter
 
     model_order = {"gauss_clust": 0, "connected-graph": 1, "torus": 2, "torus_gauss": 2}
-    groups = sorted({(int(row["parameters"]), row.get("model", "")) for row in rows},
+    groups = sorted({(int(row["parameters"]), row.get("model", ""), row.get("epsilon_percent", "")) for row in rows},
                     key=lambda group: (model_order.get(group[1], 3), group))
     figure, axes = plt.subplots(1, len(groups), figsize=(5.5 * len(groups), 4.7), sharey=True, squeeze=False)
     axes = axes[0]
@@ -21,8 +22,9 @@ def plot(rows):
                 if row[f"{obj}_percent"] and float(row[f"{obj}_percent"]) > 0]
     if not positive:
         raise ValueError("No positive measured counts for a logarithmic y-axis")
-    for axis, (dimension, model) in zip(axes, groups):
-        samples = sorted((row for row in rows if int(row["parameters"]) == dimension and row.get("model", "") == model),
+    multiple_epsilons = len({row.get("epsilon_percent", "") for row in rows}) > 1
+    for axis, (dimension, model, epsilon) in zip(axes, groups):
+        samples = sorted((row for row in rows if int(row["parameters"]) == dimension and row.get("model", "") == model and row.get("epsilon_percent", "") == epsilon),
                          key=lambda row: int(row["presentation_size"]))
         x = [int(row["presentation_size"]) for row in samples]
         if not x:
@@ -56,8 +58,9 @@ def plot(rows):
         models = {row.get("model") for row in samples}
         kind = ("Gaussian clusters, $H_0$" if models == {"gauss_clust"} else
                 "Connected random graphs, $H_0$" if models == {"connected-graph"} else
-                "Gaussian torus, $H_1$" if models <= {"torus", "torus_gauss"} else "Random modules")
-        axis.set(title=f"{kind}\n{dimension} parameters", xlabel="$n$", xlim=(min(x) / 1.25, max(x) * 1.25),
+                "Gaussian torus, $H_1$" if models <= {"torus", "torus_gauss"} else
+                f"{FAMILIES[model][0]}, $H_{FAMILIES[model][1]}$" if model in FAMILIES else "Random modules")
+        axis.set(title=f"{kind}\n{dimension} parameters" + (f" · ε={epsilon}%" if multiple_epsilons else ""), xlabel="$n$", xlim=(min(x) / 1.25, max(x) * 1.25),
                  ylim=(min(positive) / 1.4, max(105, max(positive) * 1.4)))
         axis.set_xticks(x)
         if all(row.get("reference_points") for row in samples):
@@ -80,7 +83,7 @@ def plot(rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, default=HERE / "results/random_generator_sizes/results.csv")
+    parser.add_argument("--input", type=Path, default=HERE / "results/generator_sizes/results.csv")
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--output-name", default="random_generator_sizes_loglog")
     args = parser.parse_args()

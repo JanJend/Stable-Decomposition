@@ -5,14 +5,14 @@ import statistics
 from .scaling import BENCHMARK_SWITCHES as SWITCHES
 
 VARIANTS = ["baseline", *SWITCHES]
-LABELS = ["Base", "Thm32", "QDirect", "ProjSolve", "IPreInt", "Nilpotent",
-          "E0Orbit", "Restrict", "IFast", "Parallelise"]
+LABELS = ["Base", "Thm32", "QDir", "PSolve", "Reuse", "Nilp",
+          "E0O", "Rest", "IFast", "Parallel"]
 SPEEDUP_NAMES = list(SWITCHES)
 CUMULATIVE_VARIANTS = VARIANTS
 CUMULATIVE_LABELS = LABELS
 CUMULATIVE_CONFIGS = {"baseline": []}
 for step in SWITCHES:
-    # Parallelise measures the fixed-target loop, independently of IFast.
+    # The last step retains the prefix through Rest, replacing IFast with parallelism.
     prefix = CUMULATIVE_CONFIGS["restrict"] if step == "parallelise" else list(CUMULATIVE_CONFIGS.values())[-1]
     CUMULATIVE_CONFIGS[step] = [*prefix, step]
 
@@ -20,8 +20,6 @@ for step in SWITCHES:
 def reference_variant(name):
     if name == "baseline":
         return None
-    if name == "parallelise":
-        return "restrict"
     return CUMULATIVE_VARIANTS[CUMULATIVE_VARIANTS.index(name) - 1]
 
 ROW_END = " " + chr(92) * 2
@@ -69,6 +67,15 @@ def speedup_cell(baseline, variant):
     if baseline["status"] == "partial" or variant["status"] == "partial":
         text += " [partial]"
     return text
+
+
+def factor_cell(previous, current):
+    if previous is None or current is None or "pending" in (previous["status"], current["status"]):
+        return "pending"
+    if any(row["status"] != "ok" or not row["completed"] or row["pruning_seconds"] <= 0
+           for row in (previous, current)):
+        return "n/a"
+    return previous["pruning_seconds"] / current["pruning_seconds"]
 
 
 def latex(text):
@@ -133,7 +140,7 @@ def write_reports(observations, directory, kind, *, seed_counts=None, generator_
     cases = {}
     for row in summaries:
         cases.setdefault((row["dataset"], row["n_points"], row["homology"], row["epsilon_percent"], row["column_storage"]), {})[row["variant"]] = row
-    matrix, speedups, generators, step_speedups = [], [], [], []
+    matrix, speedups, generators, step_speedups, step_factors = [], [], [], [], []
     names = CUMULATIVE_VARIANTS if cumulative else VARIANTS
     for variants in cases.values():
         first = next(iter(variants.values()))
@@ -153,6 +160,9 @@ def write_reports(observations, directory, kind, *, seed_counts=None, generator_
                 step_speedups.append(dict(entry, **{
                     name + "_speedup_percent": speedup_cell(variants.get(reference_variant(name)), variants.get(name))
                     for previous, name in zip(names, names[1:])}))
+                step_factors.append(dict(entry, **{
+                    name + "_factor": factor_cell(variants.get(reference_variant(name)), variants.get(name))
+                    for name in names[1:]}))
             else:
                 comparison.update((column + "_speedup_percent", speedup_cell(variants.get(name), variants.get("baseline"))
                                if name == "full-end-space" else speedup_cell(variants.get("baseline"), variants.get(name)))
@@ -181,6 +191,39 @@ def write_reports(observations, directory, kind, *, seed_counts=None, generator_
         write_csv(directory / "step_speedups.csv", step_speedups)
         write_latex(directory / "step_speedups.tex", step_speedups, kind, percentages=True,
                     cumulative=True, incremental=True)
+        write_csv(directory / "step_factors.csv", step_factors)
+        write_impact_table(directory / "optimization_step_impact_table.tex", step_factors)
+
+
+def write_impact_table(path, rows):
+    """The paper's nine columns, with each factor computed before rounding."""
+    lines = [r"% Requires booktabs, xcolor and float.", r"\begin{table}[H]", r"\centering",
+             r"\caption{Incremental speedup from adding each optimization. Each column retains all preceding steps, except that the final step disables IFast and enables global parallelism.}",
+             r"\label{tab:optimization-step-impact}", r"\begingroup\small",
+             r"\setlength{\tabcolsep}{3pt}\renewcommand{\arraystretch}{1.3}",
+             r"\begin{tabular}{@{}rrrrrrrrrr@{}}\toprule",
+             " & ".join([r"$n,\epsilon$", *[r"+ \textcolor{red}{\textbf{" + label + "}}"
+                            for label in CUMULATIVE_LABELS[1:]]]) + ROW_END, r"\midrule"]
+    previous_n = None
+    for row in sorted(rows, key=lambda row: (row["n_points"], row["epsilon_percent"])):
+        if previous_n is not None and row["n_points"] != previous_n:
+            lines.append(r"\addlinespace")
+        previous_n = row["n_points"]
+        cells = [f"{row['n_points']}, {row['epsilon_percent']:g}"]
+        for name in CUMULATIVE_VARIANTS[1:]:
+            value = row[name + "_factor"]
+            if isinstance(value, str):
+                text = r"\textcolor{gray}{" + ("--" if value == "pending" else value) + "}"
+            else:
+                text = f"{value:.2f}"
+                if value >= 2:
+                    text = r"\textcolor{blue!65!black}{\textbf{" + text + "}}"
+                elif .95 <= value <= 1.05:
+                    text = r"\textcolor{gray}{" + text + "}"
+            cells.append(text)
+        lines.append(" & ".join(cells) + ROW_END)
+    lines += [r"\bottomrule\end{tabular}\endgroup", r"\end{table}"]
+    path.write_text("\n".join(lines) + "\n")
 
 
 def compact_cell(value, percentages=False):
@@ -232,8 +275,8 @@ def write_latex(path, matrix, kind, percentages=False, cumulative=False, increme
         caption = ("Cumulative optimization speedups (percent): 100*(previous step/current step - 1)."
                    if incremental else "Cumulative optimization speedups (percent): 100*(Base/current step - 1)."
                    if percentages else "Cumulative optimization runtimes (seconds).")
-        caption += (" Thm32, QDirect, ProjSolve, IPreInt, Nilpotent, E0Orbit, Restrict and IFast "
-                    "are added serially. Parallelise compares with Restrict using the requested workers and IFast off. "
+        caption += (" Thm32, QDirect, ProjSolve, ITargetReuse, Nilpotent, E0Orbit, Restrict and IFast "
+                    "are added serially. Parallel compares with IFast, disabling IFast and enabling global parallelism. "
                     "Other optimizations retain fixed production settings; NilpotentSample and E0BroadOrbit stay off. "
                     "Equal-weight means of seed medians; failed or pending seeds are retained. "
                     "Epsilon is a percentage of each bounding-box side. -- means pending; n/a means unavailable; "

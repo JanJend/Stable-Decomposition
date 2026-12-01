@@ -1,7 +1,9 @@
 """Shared CLI execution, provenance, resume, and reporting for paper experiments."""
 import csv
 from collections import Counter
+from contextlib import ExitStack
 import datetime
+import fcntl
 import json
 import math
 import os
@@ -21,6 +23,7 @@ from .scaling import LEGACY_SWITCHES as SWITCHES, BENCHMARK_SWITCHES, presentati
 from .paper_tables import VARIANTS, CUMULATIVE_CONFIGS, write_reports
 from .generator_options import COUNT_DEFAULTS, STAGE_SWITCHES, STAGE_ALIASES, generator_flags
 
+PAPER_PROTOCOL = "lopper-paper-table-v2"
 
 def column_storage(pruning):
     help_text = subprocess.run([str(pruning), "--help"], check=True, capture_output=True,
@@ -174,7 +177,7 @@ def execute(pruning, scc, epsilon, variant, timeout, memory_mb, expected_storage
     flags = ["--" + ("" if name in enabled else "no-") + name
              for name in BENCHMARK_SWITCHES if name != "parallelise"]
     # Keep every unmeasured optimization fixed, including exact budget values.
-    flags += ["--i-target-reuse", "--k-batch", "--k-filter", "--i-reduce-batch", "--budget-scale",
+    flags += ["--i-pre-int", "--k-batch", "--k-filter", "--i-reduce-batch", "--budget-scale", "--k-selection", "auto",
               "--composition-generators", "--nilpotent-reduction", "--nilpotent-sample-rounds", "0",
               "--no-nilpotent-sample", "--e0-broad-orbit-rounds", "0", "--no-e0-broad-orbit",
               "--no-orbit-scale", "--hom-algorithm=" + hom_algorithm]
@@ -218,11 +221,18 @@ def execute(pruning, scc, epsilon, variant, timeout, memory_mb, expected_storage
     options = re.search(r"Module pruning options \(0=off, 1=on\):([^\n]+)", output)
     storage = re.search(r"^Column storage: (compact|vector)$", output, re.MULTILINE)
     actual = dict(re.findall(r"(\w+)=([^\s]+)", options[1])) if options else {}
-    fields = {"thm32": "thm32", "q-direct": "q_direct", "proj-solve": "proj_solve", "i-pre-int": "i_pre_int",
+    fields = {"thm32": "thm32", "q-direct": "q_direct", "proj-solve": "proj_solve", "i-target-reuse": "i_target_reuse",
               "nilpotent": "nilpotent", "e0-orbit": "e0_orbit", "restrict": "restrict_maps", "i-fast": "i_fast",
               "parallelise": "parallelise"}
     expected = {field: str(int(name in enabled)) for name, field in fields.items()}
-    expected.update(i_target_reuse="1", k_batch="1", k_filter="1", i_reduce_batch="1",
+    workers = 1
+    for index, flag in enumerate(extra_flags):
+        if flag in ("--threads", "--parallelise"):
+            workers = int(extra_flags[index + 1])
+        elif flag == "--no-parallelise":
+            workers = 1
+    expected.update(threads=str(workers), parallel_i=str(int(workers > 1 and "i-fast" not in enabled)),
+                    parallel_k=str(int(workers > 1)), i_pre_int="1", k_batch="1", k_filter="1", i_reduce_batch="1",
                     nilpotent_products="0", broad_action_generators="0", hom_algorithm=hom_algorithm)
     if (not total or not iterations or not storage or any(actual.get(k) != v for k, v in expected.items())
             or (expected_storage is not None and storage[1] != expected_storage)):
@@ -240,7 +250,7 @@ def execute(pruning, scc, epsilon, variant, timeout, memory_mb, expected_storage
 
 def main(kind, *, points, epsilon_percents, repeats=3, timeout=600, memory_mb=12288,
          repeat_below=5, manifest=None, pruning=None, output_dir=None, families=None, generator_configs=None,
-         cumulative=False, exclude_datasets=(), threads=12, datasets=None, all_immune=False):
+         cumulative=False, exclude_datasets=(), threads=12, datasets=None, all_immune=False, dry_run=False):
     """Run the fixed experiment; resume matching results and preserve older runs."""
     generator_configs = generator_configs or {}
     if kind == "optimizations" and generator_configs:
@@ -268,11 +278,11 @@ def main(kind, *, points, epsilon_percents, repeats=3, timeout=600, memory_mb=12
     manifest = DATA / "manifest.csv" if shared_data else Path(manifest).resolve()
     if not pruning.is_file() or not os.access(pruning, os.X_OK):
         raise SystemExit(f"Missing pruning executable: {pruning}. Build it with CMake before running the benchmark.")
-    if shared_data and not manifest.is_file():
+    if shared_data and not manifest.is_file() and not dry_run:
         subprocess.run([sys.executable, str(HERE / "generate_data.py")], check=True)
     if not manifest.is_file():
         raise SystemExit(f"Prepare the datasets first: python3 {HERE / 'generate_data.py'}")
-    with input_lock(manifest.parent):
+    with input_lock(manifest.parent), ExitStack() as stack:
         storage = column_storage(pruning)
         if storage != "compact":
             raise SystemExit("The paper experiments use compact columns; rebuild with -DGRLINA_USE_COMPACT_COLUMNS=ON")
@@ -306,7 +316,7 @@ def main(kind, *, points, epsilon_percents, repeats=3, timeout=600, memory_mb=12
         variants = ["all-optimizations"] if kind == "runtime" else [*VARIANTS, *generator_configs]
         if cumulative:
             variants = list(CUMULATIVE_CONFIGS)
-        config = dict(protocol="lopper-named-steps-v1" if cumulative else "global-workers-v1",
+        config = dict(protocol=PAPER_PROTOCOL if cumulative else "global-workers-v1",
                       epsilon_scaling="per-axis-bounding-box", kind=kind, manifest=str(manifest), manifest_sha256=digest(manifest),
                       pruning=str(pruning), pruning_sha256=binary_hash, column_storage=storage,
                       epsilon_percents=percentages, repeats=repeats, repeat_below=repeat_below,
@@ -316,7 +326,15 @@ def main(kind, *, points, epsilon_percents, repeats=3, timeout=600, memory_mb=12
         if cumulative:
             config.update(cumulative=True, enabled_switches=CUMULATIVE_CONFIGS,
                           workers_by_variant={name: threads if name == "parallelise" else 1 for name in variants},
-                          composition_stage_rounds={"nilpotent-sample": 0, "e0-broad-orbit": 0})
+                          parallel_reference="i-fast",
+                          fixed_settings=dict(i_pre_int=True, k_batch=True, k_filter=True, i_reduce_batch=True,
+                                              budget_scale=True, k_selection="auto", hom_algorithm="optimised"),
+                          composition_stage_rounds={"nilpotent-sample": 0, "e0-broad-orbit": 0},
+                          inputs=[dict(dataset=row["dataset"], seed=row["seed"], homology=int(row["homology"]),
+                                       n_points=int(row["n_points"]), scc=str(manifest.parent / row["scc"]),
+                                       sha256=row["scc_sha256"], epsilon_vectors={str(p): [side * (p / 100) for side in
+                                           presentation_info(manifest.parent / row["scc"], per_axis=True)[2]]
+                                           for p in percentages}) for row in samples])
         if families is not None:
             config["families"] = families
         if kind == "runtime":
@@ -324,6 +342,10 @@ def main(kind, *, points, epsilon_percents, repeats=3, timeout=600, memory_mb=12
         if exclude_datasets:
             config["exclude_datasets"] = exclude_datasets
         directory = Path(output_dir).resolve() if output_dir is not None else HERE / "results" / kind
+        if dry_run:
+            print(json.dumps(dict(configuration=config, output_dir=str(directory),
+                                  measurements_before_repeats=len(samples) * len(percentages) * len(variants)), indent=2))
+            return directory
         metadata = directory / "run.json"
         if directory.exists() and any(directory.iterdir()):
             candidates = [directory, *sorted(directory.parent.glob(directory.name + "-*"), reverse=True)]
@@ -340,6 +362,11 @@ def main(kind, *, points, epsilon_percents, repeats=3, timeout=600, memory_mb=12
                 metadata = directory / "run.json"
                 print(f"Code/settings changed; preserving earlier results. New results: {directory}", flush=True)
         directory.mkdir(parents=True, exist_ok=True)
+        run_lock = stack.enter_context((directory / ".run.lock").open("a"))
+        try:
+            fcntl.flock(run_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f"An experiment is already running in {directory}") from None
         if not metadata.exists():
             metadata.write_text(json.dumps(dict(configuration=config, created_utc=datetime.datetime.now(
                 datetime.timezone.utc).isoformat(), timings="Internal pruning profile and complete process wall time; seconds",
@@ -347,6 +374,14 @@ def main(kind, *, points, epsilon_percents, repeats=3, timeout=600, memory_mb=12
             cache = pruning.parent / "CMakeCache.txt"
             if cache.exists():
                 shutil.copyfile(cache, directory / f"build-cache-{storage}.txt")
+        worker = pruning
+        if cumulative:
+            worker = directory / "lopper"
+            if not worker.exists():
+                shutil.copy2(pruning, worker)
+            if digest(worker) != binary_hash:
+                raise ValueError("Frozen benchmark executable changed")
+        (directory / "logs").mkdir(exist_ok=True)
         raw = directory / "observations.jsonl"
         observations = [json.loads(line) for line in raw.read_text().splitlines()] if raw.exists() else []
         grouped = {}
@@ -390,14 +425,16 @@ def main(kind, *, points, epsilon_percents, repeats=3, timeout=600, memory_mb=12
                                     continue
                                 label = f"{sample['dataset']} H{base['homology']} epsilon={percentage:g}% {variant}"
                                 print(f"START {label} ({len(previous)+1})", flush=True)
-                                result = (execute(pruning, scc, base["epsilon"], variant, timeout, memory_mb, storage,
+                                log = directory / "logs" / f"{sample['dataset']}-H{base['homology']}-eps{percentage:g}-{variant}-{len(previous)+1}.log"
+                                result = (execute(worker, scc, base["epsilon"], variant, timeout, memory_mb, storage,
                                                   composition_options=generator_configs.get(variant),
                                                   enabled_switches=CUMULATIVE_CONFIGS[variant] if cumulative else None,
+                                                  log_path=log,
                                                   extra_flags=["--threads", str(threads if kind == "runtime" or
                                                       variant == "parallelise" else 1)])
                                           if generated else dict(status="generation_" + sample["generation_status"], error=sample["error"]))
                                 row = dict(base, variant=variant, repetition=len(previous)+1 if generated else 0,
-                                           pruning_sha256=binary_hash)
+                                           pruning_sha256=binary_hash, log_path=str(log))
                                 row.update(result)
                                 stream.write(json.dumps(row, separators=(",", ":")) + "\n")
                                 stream.flush()

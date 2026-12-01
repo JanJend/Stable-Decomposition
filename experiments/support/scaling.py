@@ -19,7 +19,7 @@ SWITCHES = ["projected-preimages", "amortize-reductions",
 LEGACY_SWITCHES = [name for name in SWITCHES
                    if name not in ("nilpotent-reduction", "complement-orbit-generators")] + list(STAGE_SWITCHES)
 # The current experiment varies exactly these nine named switches.
-BENCHMARK_SWITCHES = ["thm32", "q-direct", "proj-solve", "i-pre-int", "nilpotent",
+BENCHMARK_SWITCHES = ["thm32", "q-direct", "proj-solve", "i-target-reuse", "nilpotent",
                       "e0-orbit", "restrict", "i-fast", "parallelise"]
 
 

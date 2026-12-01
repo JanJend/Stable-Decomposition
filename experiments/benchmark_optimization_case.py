@@ -11,12 +11,12 @@ import shutil
 import subprocess
 
 from support import DATA, HERE, ROOT, input_lock
-from support.paper_benchmarks import column_storage, execute
+from support.paper_benchmarks import PAPER_PROTOCOL, column_storage, execute
 from support.paper_tables import CUMULATIVE_CONFIGS, CUMULATIVE_LABELS, aggregate, latex, reference_variant, write_reports
 from support.runtime import digest
 from support.scaling import presentation_info
 
-PROTOCOL = "lopper-named-steps-v1"
+PROTOCOL = PAPER_PROTOCOL
 
 
 def phases(core_only=False):
@@ -53,7 +53,7 @@ def reports(observations, directory, config):
              f"Epsilon: {config['epsilon_percent']:g}\\% of each bounding-box side.",
              f"Recorded configurations: {len(summaries)}/{len(config['phases'])}. "
              f"Deadline: {config['timeout']:g} seconds per process; memory cap: {config['memory_mb']:g} MiB.",
-             "Eight algorithm switches are added serially. Parallelise compares with Restrict using "
+             "Eight algorithm switches are added serially. Parallel compares with IFast using "
              f"{config['threads']} workers and IFast off, so fixed-target I and K both parallelise. "
              "Other optimizations are fixed at production settings. NilpotentSample and E0BroadOrbit remain off. "
              "Pruning time excludes loading and output; the deadline includes them. "
@@ -106,7 +106,7 @@ def main():
                       epsilon_percent=args.percentage, epsilon=[side * args.percentage / 100 for side in sides],
                       timeout=args.timeout, memory_mb=args.memory_limit_mb, threads=args.threads, repeats=args.repeats,
                       lopper=str(worker), lopper_sha256=digest(worker), input_sha256=digest(scc), phases=phases(),
-                      fixed_settings=dict(i_target_reuse=True, k_batch=True, k_filter=True, i_reduce_batch=True,
+                      fixed_settings=dict(i_pre_int=True, k_batch=True, k_filter=True, i_reduce_batch=True,
                                           budget_scale=True, k_selection="auto", hom_algorithm="optimised",
                                           nilpotent_sample_rounds=0, e0_broad_orbit_rounds=0, orbit_scale=False))
         directory.mkdir(parents=True, exist_ok=True)
@@ -133,7 +133,7 @@ def main():
                     print(f"START {phase['label']} ({repetition})", flush=True)
                     measured = execute(worker, scc, config["epsilon"], phase["name"], args.timeout,
                                        args.memory_limit_mb, "compact", enabled_switches=phase["enabled"],
-                                       extra_flags=["--parallelise", str(workers), "--k-selection", "auto"], log_path=log)
+                                       extra_flags=["--parallelise", str(workers)], log_path=log)
                     row = dict(sample, n_points=int(sample["n_points"]), target_points=int(sample["target_points"]),
                                homology=int(sample["homology"]), generators=generators, relations=relations,
                                epsilon_percent=args.percentage, epsilon=config["epsilon"], column_storage="compact",

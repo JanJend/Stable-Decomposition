@@ -114,6 +114,10 @@ def main():
     assert not figure.legends and not figure.texts
     assert [axis.get_legend() is not None for axis in figure.axes] == [False, True, False]
     assert [text.get_text() for text in figure.axes[1].get_legend().get_texts()] == ["$I$", "$K$"]
+    multi = [dict(row, epsilon_percent=epsilon) for epsilon in (0.5, 1) for row in shared[:3]]
+    figure = plot(multi)
+    assert len(figure.axes) == 2 and all(len(axis.lines[0].get_xdata()) == 3 for axis in figure.axes)
+    assert all("ε=" in axis.get_title() for axis in figure.axes)
     print("PASS: plots, SCC metadata, reference-matched sparse nnz and interrupted preparation timers")
 
 

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 from . import DATA, ROOT
-from .paper_benchmarks import main as benchmark
+from .paper_benchmarks import PAPER_PROTOCOL, main as benchmark
 from .paper_tables import CUMULATIVE_VARIANTS
 from .check_optimization_case import main as check_targeted
 
@@ -23,15 +23,19 @@ def main():
         settings = dict(points=[20], epsilon_percents=[1], repeats=1, timeout=30, memory_mb=4096,
                         manifest=manifest, pruning=ROOT / "build/lopper", output_dir=directory / "results",
                         families=["torus_gauss"], cumulative=True, threads=4)
+        benchmark("optimizations", **settings, dry_run=True)
+        assert not settings["output_dir"].exists()
         result = benchmark("optimizations", **settings)
         before = (result / "observations.jsonl").read_bytes()
         rows = [json.loads(line) for line in before.splitlines()]
         assert len(rows) == 10 and all(row["status"] == "ok" for row in rows), rows
         assert [row["variant"] for row in rows] == CUMULATIVE_VARIANTS
-        assert json.loads((result / "run.json").read_text())["configuration"]["protocol"] == "lopper-named-steps-v1"
+        assert json.loads((result / "run.json").read_text())["configuration"]["protocol"] == PAPER_PROTOCOL
+        assert (result / "lopper").is_file()
+        assert all(Path(row["log_path"]).is_file() and Path(row["command"][0]) == result / "lopper" for row in rows)
         assert benchmark("optimizations", **settings) == result
         assert (result / "observations.jsonl").read_bytes() == before
-        assert "Parallelise" in (result / "table.tex").read_text()
+        assert "Parallel" in (result / "table.tex").read_text()
     print("PASS: shared ten-configuration sweep, per-axis epsilon, reports, provenance and resume")
 
 

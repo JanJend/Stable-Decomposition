@@ -27,18 +27,30 @@ def plot_pointset(path, row, output):
             or np.any(data[:, -1] > 1e-12)):
         raise ValueError(f"Expected {n} points in R{dimension} with a final codensity column: {path}")
     coordinates, density = data[:, :-1], -data[:, -1]
-    figure = plt.figure(figsize=(12, 8) if dimension == 4 else (8, 7), layout="constrained")
+    large_3d = dimension == 3 and n > 4096
+    figure = plt.figure(figsize=(14, 7) if large_3d else (12, 8) if dimension == 4 else (8, 7),
+                        layout="constrained")
     try:
         figure.suptitle(row.get("dataset", Path(row["scc"]).stem) + f" — {n} points in R{dimension}", fontsize=15)
         options = dict(c=density, cmap="viridis", vmin=0, vmax=1, s=min(14, max(0.6, 14000 / n)), linewidths=0)
         axes = []
         if dimension == 3:
-            axis = figure.add_subplot(projection="3d")
-            cloud = axis.scatter(*coordinates.T, depthshade=False, **options)
+            axis = figure.add_subplot(1, 2, 1, projection="3d") if large_3d else figure.add_subplot(projection="3d")
+            cloud = axis.scatter(*coordinates.T, depthshade=False, alpha=0.08 if large_3d else 1, **options)
             for setter, label in ((axis.set_xlabel, "x1"), (axis.set_ylabel, "x2"), (axis.set_zlabel, "x3")):
                 setter(label)
             axis.set_box_aspect(np.maximum(np.ptp(coordinates, axis=0), 1e-12), zoom=0.85)
             axes.append(axis)
+            if large_3d:
+                axis.set_title("3D view")
+                projection = figure.add_subplot(1, 2, 2)
+                # Dense points are drawn last so foreground outliers cannot hide the cores.
+                order = np.argsort(density)
+                cloud = projection.scatter(coordinates[order, 0], coordinates[order, 1],
+                                           **dict(options, c=density[order]))
+                projection.set(title="XY projection", xlabel="x1", ylabel="x2", aspect="equal")
+                projection.grid(alpha=0.2)
+                axes.append(projection)
         else:
             pairs = list(combinations(range(dimension), 2)) if dimension == 4 else [(0, 1)]
             for number, (i, j) in enumerate(pairs, 1):
@@ -196,20 +208,23 @@ def plot_experiment(experiment=None, bundle=DATA, renderer=ROOT / "build/experim
 def self_check():
     with tempfile.TemporaryDirectory(prefix="pointset-plot-check-") as temporary:
         folder = Path(temporary)
-        for dimension in (2, 3, 4):
-            row = dict(n_points=12, ambient_dimension=dimension, scc=f"test_12_1_H1.scc")
-            data = np.column_stack((np.random.default_rng(42).random((12, dimension)), -np.linspace(0, 1, 12)))
-            source, output = folder / "points.txt", folder / f"R{dimension}.png"
+        for dimension, n in ((2, 12), (3, 12), (4, 12), (3, 4097)):
+            row = dict(n_points=n, ambient_dimension=dimension, scc=f"test_{n}_1_H1.scc")
+            data = np.column_stack((np.random.default_rng(42).random((n, dimension)), -np.linspace(0, 1, n)))
+            source, output = folder / "points.txt", folder / f"R{dimension}_{n}.png"
             np.savetxt(source, data)
             plot_pointset(source, row, output)
             assert plt.imread(output).shape[0] > 1000
+            if n > 4096:
+                height, width = plt.imread(output).shape[:2]
+                assert width > 1.8 * height, "Large 3D clouds need both views"
             try:
-                plot_pointset(source, dict(row, n_points=13), output)
+                plot_pointset(source, dict(row, n_points=n + 1), output)
             except ValueError:
                 pass
             else:
                 raise AssertionError("Invalid point-set shape was accepted")
-    print("PASS: 2D, 3D, all six 4D projections, and input validation")
+    print("PASS: 2D, 3D, all six 4D projections, large 3D/XY views, and input validation")
 
 
 if __name__ == "__main__":

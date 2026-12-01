@@ -98,10 +98,13 @@ void check_pruning(const Matrix& matrix, double epsilon, bool exhaustive = true)
     }
     // All three Hom algorithms must feed the same pruning pair, including
     // the composition-generator branch which previously forced exactness.
+    // Threaded runs default to B, so pin each algorithm to keep its threaded path covered.
     for (auto algorithm : {gl::HomAlgorithm::optimised, gl::HomAlgorithm::full_restriction, gl::HomAlgorithm::hom_exactness}) {
-        for (bool composition : {false, true}) {
+        for (bool composition : {false, true}) for (int threads : {1, 3}) {
             sd::PruningOptions options;
             options.hom_algorithm = algorithm;
+            options.parallel_hom_exactness = false;
+            options.threads = threads;
             options.composition_generators = composition;
             const auto pair = sd::pruning_pair(*parent, epsilon, false, nullptr, options);
             require(pair.first.equals(baseline_pair.first) && pair.second.equals(baseline_pair.second),
@@ -147,6 +150,7 @@ void check_parallel_preparation() {
         sd::PruningOptions options;
         options.threads = 1;
         options.hom_algorithm = algorithm;
+        options.parallel_hom_exactness = false; // Same algorithm serially and threaded.
         options.composition_generators = composition;
         options.q_direct = single_solve;
         options.thm32 = !(full_end);

@@ -55,7 +55,7 @@
 \begin{document}
 {\LARGE\bfseries\color{ink} lopper: optimization steps}\par
 {\large Commands, algorithms, defaults, costs, and correctness}\par
-Current implementation checked: 30 November 2026. This is the single current
+Current implementation checked: 1 December 2026. This is the single current
 explanation. Superseded explanations and timing reports are archived; their
 measurements retain their original executable, switches and budgets.
 
@@ -67,12 +67,19 @@ An enabled flag does not activate a search with zero work budget.
 \input{composition_current_defaults.tex}
 
 \textbf{The benchmark varies exactly nine switches.} Starting from Base,
-add Thm32, QDirect, ProjSolve, IPreInt, Nilpotent, E0Orbit, Restrict and IFast
-using one worker. The separate Parallelise row compares with Restrict,
-with IFast off, using the requested worker count. This measures fixed-target
-I grouping as well as K grouping. Thus there are ten configurations, including
-Base. Every other optimization has an explicit fixed setting: ordinary production
-settings, KRestrictAuto, compact columns, and zero NilpotentSample/E0BroadOrbit rounds.
+add Thm32, QDirect, ProjSolve, ITargetReuse, Nilpotent, E0Orbit, Restrict and IFast
+using one worker globally. The paper labels are Thm32, QDir, PSolve, Reuse,
+Nilp, E0O, Rest, IFast and Parallel, each prefixed by ``+''.
+The final Parallelise configuration retains all steps through Restrict, turns
+IFast off, and uses 12 workers globally by default. Its incremental factor
+compares the preceding IFast time with this parallel time: it measures the
+replacement of IFast with global parallelism, including fixed-target I and K
+grouping. Thus there are ten configurations, including Base.
+Every other optimization has an explicit fixed setting: IPreInt, KBatch, KFilter,
+IReduceBatch and BudgetScale on, KRestrictAuto, optimised Hom, compact columns,
+and zero NilpotentSample/E0BroadOrbit rounds. The benchmark passes
+\cmd{--hom-algorithm=optimised} explicitly, which turns ParallelHomB off, so
+the Parallelise configuration also solves Hom with A-1/2.
 Only the nine named switches are timed as experimental changes. A phase that
 has no applicable work can have no effective gain. In particular QDirect
 requires Thm32 and A-1/2.
@@ -82,13 +89,28 @@ use \path{--lopper}, \path{--dataset}, \path{--percentage}, \path{--threads},
 and \path{--output-dir} to select its inputs. The multi-input experiment is
 \path{experiments/benchmark_optimizations.py}. Both record executable/input hashes,
 explicit switches, process limits, failures and resumable observations under a new
-\path{lopper-named-steps-v1} protocol. Previous timing rows are never relabeled.
+\path{lopper-paper-table-v2} protocol. Previous timing rows are never relabeled.
 Internal pruning time excludes loading and file output; process deadlines include them.
 Positive runtime cuts in the targeted report mean $100(1-t/t_{\rm reference})$.
-The multi-input speedup tables use $100(t_{\rm reference}/t-1)$ instead.
+The paper fragment \path{optimization_step_impact_table.tex} and
+\path{step_factors.csv} use $t_{\rm reference}/t$; existing percentage reports
+use $100(t_{\rm reference}/t-1)$ instead. Factors use equal-weight means of seed
+medians. Missing or failed seeds are never dropped from those averages.
+
+The full rerun selects the original Gaussian torus $H_1$ inputs at
+$n=160,320,640$, seeds 1, 2 and 3, and $\varepsilon=0.1\%,1\%$ per bounding-box
+side: 180 configurations before repeats. Up to three repetitions are taken when
+the first measurement is at most five seconds; longer cases receive one.
+The default deadline is eight hours per measurement, adjustable with
+\path{--timeout}. \path{--threads} changes only the final configuration.
+\path{--dry-run} validates and prints the inputs, epsilon vectors and settings
+without timing them. The output directory is
+\path{experiments/results/optimizations_serial_paper/}. It stores a frozen worker
+and complete per-measurement profile logs; repeating the command resumes matching
+observations. The deadline is not a total budget for the full rerun.
 No large-instance performance claim is made by the small regression smoke run.
 
-\tableofcontents
+\clearpage\tableofcontents
 \clearpage\section{Thm32}\label{sec:quot}
 \textbf{Default and controls.} On. \path{--[no-]thm32}; the old \path{--full-end-space} means Thm32 off.
 
@@ -318,7 +340,8 @@ retained. Convergence uses submodule containment, not equality of generating lis
 IFast makes inner I constraints sequential because they use the preceding I.
 Compatible K groups, concurrent I/K phases and preparation may still run with
 the requested worker budget. No code silently changes the requested target rule.
-The benchmark measures IFast serially against Restrict, separately from Parallelise.
+The benchmark measures IFast serially against Restrict. Its final column then
+compares this IFast runtime with the parallel configuration that turns IFast off.
 
 
 \textbf{Implementation.}\par
@@ -344,6 +367,8 @@ summands do not change the sum. I/K phases themselves can also run concurrently.
 These are the independent computations behind the manuscript's parallelisation
 paragraph. IFast invalidates inner-I independence, so inner I groups are then
 sequential. It does not prevent K grouping or I/K phase overlap.
+With more than one worker, ParallelHomB (\autoref{sec:parallel-hom-b}) also
+replaces the default Hom solver by Algorithm B.
 
 One shared budget bounds computational workers. Parallelism also applies to
 compatible Hom/quotient preparation, left/right composition searches, relation
@@ -357,7 +382,8 @@ The standard identities prove result preservation. Scheduling, local copies,
 selection, intersection/sum merges, sequential reductions and memory bandwidth
 limit scaling. There is no guarantee of arbitrary or linear speedup with cores;
 short or strongly dependent families can be slower. The benchmark's Parallelise
-row uses IFast off and references Restrict, so it actually includes independent
+column uses IFast off and references the preceding serial IFast configuration.
+It therefore measures replacing IFast with global parallelism, including independent
 inner I work when enough constraints are present. No separate I/K grouping gates
 are exposed. \path{--all-optimizations} preserves the selected worker count.
 
@@ -689,7 +715,7 @@ remain within measured pruning time; output devices can still affect cost.
 \code{print_progress}.
 
 \clearpage\section{Hom solver selection}\label{sec:hom-solver-control}
-\textbf{Default and controls.} A-1/2 (\texttt{optimised}). \cmd{--hom-algorithm optimised|hom-exactness|full-restriction}.
+\textbf{Default and controls.} A-1/2 (\texttt{optimised}) with one worker; with more than one worker ParallelHomB (\autoref{sec:parallel-hom-b}) substitutes B. \cmd{--hom-algorithm optimised|hom-exactness|full-restriction}; an explicit choice also applies with more than one worker.
 
 
 Choose the Hom algorithm (A-1/2, B, or A). All compute the same module-map space,
@@ -702,6 +728,59 @@ The current benchmark fixes A-1/2; the regression suite compares all three.
 \textbf{Implementation.}\par
 \path{src/utils.cpp};\par
 \path{../Persistence-Algebra/include/grlina/hom_algorithms.hpp}.
+
+\clearpage\section{ParallelHomB}\label{sec:parallel-hom-b}
+\textbf{Default and controls.} On, but it acts only with more than one worker. \path{--[no-]parallel-hom-exactness}. An explicit \cmd{--hom-algorithm} turns it off unless \cmd{--parallel-hom-exactness} is also given. In code: \code{PruningOptions::parallel_hom_exactness}.
+
+With $N>1$ workers, every Hom solve of the preparation phase uses Algorithm B
+instead of \code{PruningOptions::hom_algorithm}; with one worker the selected
+algorithm is used unchanged. The solves affected are $E=\End_0(X)$, the shifted
+$H=\Hom(X,X(\delta))$, and the quotient construction. Algorithm B builds a
+matrix $S$ from the local cokernels of the target presentation at every
+generator and relation degree of the source. These local cokernels are
+independent and are computed by up to $N$ workers. The column blocks of $S$, one
+per source generator, are assembled the same way. The kernel of $S$ is a single
+sparse column reduction and remains sequential. The conversion of kernel vectors
+into normalized map coefficients is again parallel, apart from a final
+triangular reduction.
+
+\textbf{Interactions.} QDirect's single solve exists only for A-1/2. Under
+ParallelHomB, the quotient therefore uses the exact two-solve construction:
+$E$ and $H$ are solved concurrently on half the workers each, and $\eta E$ is
+then reduced out of $H$. Composition selection uses the same substitution.
+The worker count is still a single shared budget. The fixed-protocol
+experiment workers \path{pruning_torus_runtime} and \path{pruning_random_runtime}
+set the switch off, because their reports state A-1/2. The paper benchmark
+selects A-1/2 explicitly (see the overview).
+
+\textbf{Costs.} On one input, Algorithm B spent almost all of its time on the
+local cokernels and almost none on the kernel of $S$. This is an isolated Hom
+measurement, not a pruning benchmark. The input was a 6\,696-generator degree
+truncation of the \path{LargeHypoxicRegion_H1} presentation, and the Hom space
+was $\End_0(X)$, of dimension 456\,779. On 12 workers the assembly of $S$ ran
+8.5 times faster than on one worker (123\,s against 14.5\,s), and the complete
+coefficient computation 7.4 times faster (187\,s against 25\,s). This was
+measured on an Apple machine with 8 performance and 4 efficiency cores. Without
+QDirect, B performs two Hom solves where A-1/2 performs one, so ParallelHomB is
+not guaranteed to be faster for every input. Disable it to compare.
+
+\textbf{Correctness.} All three algorithms compute the same space of module
+maps. The quotient $Q=H/\eta E$ and the I/K iterations depend only on the spans
+of these families (\autoref{app:morphism-families}). Basis representatives may
+differ from those chosen by A-1/2. The regression suite checks that 1--4
+workers, which now use B by default, reproduce the serial A-1/2 pruning pair,
+iteration counts and restriction counts. It also checks each algorithm pinned
+with three workers.
+
+\textbf{Implementation.}\par
+\path{include/pruning_options.hpp}:\par
+\code{effective_hom_algorithm};\par
+\path{include/module_pruning.hpp}:\par
+\code{prepare_pruning_pair};\par
+\path{src/utils.cpp}:\par
+CLI precedence;\par
+\path{../Persistence-Algebra/include/grlina/hom_algorithms.hpp}:\par
+\code{hom_exactness_system}, \code{hom_basis_coefficients}.
 
 \clearpage\section{Composition master switch}\label{sec:composition-master}
 \textbf{Default and controls.} On. \path{--[no-]composition-generators}.
@@ -742,8 +821,8 @@ the Nilpotent stage directly and fixes NilpotentSample off.
 After parsing, enable the named algorithm flags including IPreInt and IFast,
 restore Thm32, enable the composition master, the nilpotent group, Nilpotent and
 E0Orbit, and enable the optional sampled/broad stages only if their round counts
-are positive. Preserve the requested worker count, chosen Hom solver, numeric
-budgets, and independently selected policies such as KFilter and IReduceBatch.
+are positive. Preserve the requested worker count, chosen Hom solver, ParallelHomB,
+numeric budgets, and independently selected policies such as KFilter and IReduceBatch.
 This shortcut has post-parse precedence over the algorithm flags it sets;
 it does not turn a zero-round search into work. The named-switch benchmark
 sets every tested gate explicitly and does not use this shortcut.
@@ -882,8 +961,10 @@ reduction is the same in every case. None is asserted to be uniformly faster.
 For example, \code{End_d_0(eta_d, false, HomAlgorithm::hom_exactness)}
 selects Algorithm B. Composition selection respects the same choice. The CLI and
 \code{PruningOptions} default to A-1/2, as do the bare \code{End_d_0}
-overloads. Every benchmark configuration selects A-1/2; B is available
-explicitly through \code{--hom-algorithm=hom-exactness}.
+overloads. With more than one worker, ParallelHomB
+(\autoref{sec:parallel-hom-b}) substitutes B unless the algorithm was chosen
+explicitly. Every benchmark configuration selects A-1/2 explicitly; B is
+available through \code{--hom-algorithm=hom-exactness}.
 
 In the code, the input module is \code{X} and its shifted target is
 \code{X_d}. The function \code{End_d_0} takes the actual shift $d$;
@@ -1138,7 +1219,8 @@ the global generating families; Restrict reduces the pass-local families.
 IPreInt, ProjSolve, target reuse and cleanup policies reduce operation costs.
 Only PivotIndex, KDeferReduce and ProgressThrottle are unconditional low-level
 loop optimizations; IPreInt has an explicit off path. Parallelise requires
-multiple workers and uses fixed-target I groups only when IFast is off.
+multiple workers and uses fixed-target I groups only when IFast is off;
+ParallelHomB likewise acts only with multiple workers.
 The current benchmark varies exactly its nine named switches and fixes the
 other production policies. Optional sampled/broad searches have zero rounds.
 

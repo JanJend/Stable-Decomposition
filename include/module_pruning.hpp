@@ -117,7 +117,7 @@ prepare_pruning_pair(const graded_linalg::Module<Matrix>& X,
         PruningTimer timer(profile, &PruningProfile::basis);
         families = timed_with_progress(!options.thm32 ? "End_d" : "End_d/0", [&] {
             if (options.composition_enabled())
-                return pruning_composition_coefficients(eta_X, eps_vec, options.hom_algorithm, profile,
+                return pruning_composition_coefficients(eta_X, eps_vec, options.effective_hom_algorithm(), profile,
                     !options.thm32, options.composition_budget, options.q_direct, options.threads);
 
             auto source = eta_X.domain()->presentation();
@@ -127,7 +127,7 @@ prepare_pruning_pair(const graded_linalg::Module<Matrix>& X,
             const bool two_solve = options.thm32 && !options.q_direct;
             auto solve_end = [&](int workers) {
                 return measure(profile, &PruningProfile::end0, [&] {
-                    return graded_linalg::hom_space_coefficients(source, source, options.hom_algorithm, false, workers);
+                    return graded_linalg::hom_space_coefficients(source, source, options.effective_hom_algorithm(), false, workers);
                 });
             };
             auto pending = two_solve && options.threads > 1 ? std::async(std::launch::async, [&] {
@@ -137,12 +137,12 @@ prepare_pruning_pair(const graded_linalg::Module<Matrix>& X,
             auto quotient = measure(profile, &PruningProfile::hom_quotient, [&] {
                 if (!options.thm32)
                     return graded_linalg::EndQuotientCoefficients<PruningCoefficients>{
-                        graded_linalg::hom_space_coefficients(source, eta_X.target()->presentation(), options.hom_algorithm, false, options.threads),
+                        graded_linalg::hom_space_coefficients(source, eta_X.target()->presentation(), options.effective_hom_algorithm(), false, options.threads),
                         PruningCoefficients(0, 0)};
                 if (options.q_direct)
-                    return graded_linalg::End_d_0_coefficients(eta_X, options.hom_algorithm, options.threads);
+                    return graded_linalg::End_d_0_coefficients(eta_X, options.effective_hom_algorithm(), options.threads);
                 auto H = graded_linalg::hom_space_coefficients(source, eta_X.target()->presentation(),
-                    options.hom_algorithm, false, options.threads - options.threads / 2);
+                    options.effective_hom_algorithm(), false, options.threads - options.threads / 2);
                 if (pending.valid()) end = pending.get();
                 auto W = end;
                 graded_linalg::MapCoefficientContext<Matrix>(source, eta_X.target()->presentation(), options.threads)

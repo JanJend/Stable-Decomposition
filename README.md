@@ -115,7 +115,10 @@ lowering, seed and orbit products are evaluated in bounded parallel batches.
 Pivot insertion and greedy seed choices retain their original order. The
 left/right validity caches are separate, while quotient coordinates are prepared
 lazily once and then shared read-only. Orbit search still requires positive
-`--e0-broad-orbit-rounds`.
+`--e0-broad-orbit-rounds`. With more than one worker, Hom solves switch from
+A-1/2 to Algorithm B, whose local cokernels are computed in parallel
+(ParallelHomB, `--no-parallel-hom-exactness` to keep A-1/2; an explicit
+`--hom-algorithm` also wins). The pruning result is unchanged.
 With multiple workers, I and K initially share that budget. When either loop
 finishes, the remaining loop can use the full budget for subsequent parallel
 batches. Running batches finish with their original worker count. This applies
@@ -172,6 +175,7 @@ Add these only when you need them:
 | `--no-output` | Skip the pruned SCC while keeping requested images and reports. |
 | `--profile` | Print operation timings and optimization settings. |
 | `--threads 4` | Enable all compatible parallel work with four total workers; default 1 is serial. |
+| `--no-parallel-hom-exactness` | With `--threads` above 1, keep the selected Hom algorithm instead of switching to Algorithm B. |
 | `--memory-limit-mb 4096` | Stop if sampled memory use exceeds 4096 MiB; default 0 disables the limit. |
 | `--old` | Run the original matrix implementation; add `--quick` for its quick mode. |
 | `--compare` | Run both implementations and save timings and output checks; save the module implementation's result. |
@@ -209,6 +213,7 @@ The paper names are the canonical CLI names. Prefix a boolean switch with
 | Restrict | `--restrict` | On for I and initially K |
 | IFast | `--i-fast` | Off; target fixed throughout each I pass |
 | Parallelise | `--parallelise N` | One worker; effectively off |
+| ParallelHomB | `--parallel-hom-exactness` | On; acts only with more than one worker and no explicit `--hom-algorithm` |
 
 `--no-i-pre-int` computes and minimizes the ambient preimage before intersecting
 it with the current I. It is an actual alternative algorithm path, so IPreInt
@@ -244,21 +249,33 @@ IPreInt, preserves the worker count and budgets, and leaves zero-round searches
 off. It is applied after parsing and overrides the algorithm flags it sets.
 `--hom-algorithm` selects A-1/2 (`optimised`, default), B (`hom-exactness`),
 or A (`full-restriction`); QDirect uses its two-solve fallback for A/B.
+ParallelHomB replaces the default A-1/2 by B when more than one worker is used.
+An explicit `--hom-algorithm` turns ParallelHomB off unless
+`--parallel-hom-exactness` is also given.
 
 ### Benchmark and explanation
 
-The benchmark varies **only the nine steps above**, with ten configurations
-including the baseline. Add the eight algorithm switches serially through IFast;
-compare Parallelise separately against the fixed-target Restrict configuration.
-All other policies stay fixed at production settings, including zero rounds for
-NilpotentSample and E0BroadOrbit. Old timing protocols remain historical and are
-not relabeled as measurements of the new settings.
+The paper benchmark uses ten configurations: baseline, then **+ Thm32, + QDir,
++ PSolve, + Reuse, + Nilp, + E0O, + Rest, + IFast, + Parallel**.
+Reuse means ITargetReuse; IPreInt stays on throughout. Every configuration through
+IFast uses one worker globally. The last replaces IFast with global parallelism
+(12 workers by default), and its factor compares the preceding IFast runtime
+with this parallel runtime. Other policies stay fixed at production settings,
+including zero rounds for NilpotentSample and E0BroadOrbit. Old timings remain
+historical and are not mixed into the fresh `lopper-paper-table-v2` results.
 
 ```sh
 python3 experiments/benchmark_optimization_case.py --dataset torus_gauss_640_1 \
   --percentage 0.5 --threads 12 --lopper build/lopper
-python3 experiments/benchmark_optimizations.py
+python3 experiments/benchmark_optimizations.py --dry-run
+caffeinate -i python3 -u experiments/benchmark_optimizations.py
 ```
+
+The full rerun selects the original torus H1 inputs at sizes 160, 320 and 640,
+three seeds each, and epsilon 0.1% and 1%: 180 configurations before short-run
+repeats. The deadline is eight hours **per measurement**, adjustable with
+`--timeout`. See [experiment instructions](experiments/README.md#optimization-comparisons-and-diagnostics)
+for outputs, fixed settings and resume behavior.
 
 The **[single current explanation](output/pdf/lopper_optimizations.pdf)** has one
 numbered section per agreed step and independent policy, including algorithms,

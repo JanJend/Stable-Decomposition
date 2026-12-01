@@ -132,6 +132,16 @@ TEST_CASE("CLI stores epsilon with a historical delta spelling") {
     CHECK(parse({"pruning", "input.scc", "--threads", "1"}).pruning_options.threads == 1);
     CHECK(parse({"pruning", "input.scc", "--threads", "3"}).pruning_options.threads == 3);
     CHECK(defaults.hom_algorithm == HomAlgorithm::optimised);
+    CHECK(defaults.parallel_hom_exactness);
+    CHECK(defaults.effective_hom_algorithm() == HomAlgorithm::optimised);
+    CHECK(parse({"pruning", "input.scc", "--threads", "3"}).pruning_options.effective_hom_algorithm()
+          == HomAlgorithm::hom_exactness);
+    CHECK(parse({"pruning", "input.scc", "--threads", "3", "--no-parallel-hom-exactness"})
+              .pruning_options.effective_hom_algorithm() == HomAlgorithm::optimised);
+    CHECK(parse({"pruning", "input.scc", "--threads", "3", "--hom-algorithm", "full-restriction"})
+              .pruning_options.effective_hom_algorithm() == HomAlgorithm::full_restriction);
+    CHECK(parse({"pruning", "input.scc", "--threads", "3", "--hom-algorithm", "optimised", "--parallel-hom-exactness"})
+              .pruning_options.effective_hom_algorithm() == HomAlgorithm::hom_exactness);
     CHECK(defaults.proj_solve);
     CHECK(defaults.i_pre_int);
     CHECK_FALSE(parse({"lopper", "input.scc", "--no-i-pre-int"}).pruning_options.i_pre_int);

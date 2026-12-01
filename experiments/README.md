@@ -188,12 +188,40 @@ The former separate size, curve, and funnel commands have been removed.
 
 ## Optimization comparisons and diagnostics
 
-The optimization benchmark varies exactly **Thm32, QDirect, ProjSolve, IPreInt,
-Nilpotent, E0Orbit, Restrict, IFast and Parallelise**, plus a baseline. Eight
-algorithm switches accumulate serially; Parallelise compares separately with
-Restrict, with IFast off and the requested workers. Other optimizations retain
-fixed production settings. Sampled nilpotent products and broad orbit search stay
-off with zero rounds. The protocol is `lopper-named-steps-v1`.
+The paper rerun measures **+ Thm32, + QDir, + PSolve, + Reuse, + Nilp,
++ E0O, + Rest, + IFast, + Parallel**, plus a baseline. Reuse means ITargetReuse
+(`--i-target-reuse`). All configurations through IFast use **one worker globally**.
+The last configuration retains all steps through Rest, disables IFast, and uses
+**12 workers globally**, including independent I/K groups. Its table entry is
+`T_IFast / T_Parallel`, matching the preceding-column convention and documenting
+the replacement of IFast in the caption.
+
+Run from the repository root:
+
+```sh
+python3 experiments/benchmark_optimizations.py --dry-run
+caffeinate -i python3 -u experiments/benchmark_optimizations.py
+```
+
+Defaults select the original Gaussian torus H1 inputs: sizes 160, 320, 640;
+seeds 1, 2, 3; epsilon 0.1% and 1% of each bounding-box side. This gives **180
+configurations** before repeats. Cases taking at most 5 seconds on their first
+measurement receive up to three repetitions; longer cases receive one. Each
+measurement has an **8-hour process deadline** (`--timeout 28800`), not an
+8-hour limit for the full experiment. `--threads` affects only the final step.
+
+Unlisted settings stay fixed: IPreInt, KBatch, KFilter, IReduceBatch and BudgetScale
+on; K selection auto; the optimised Hom algorithm; sampled nilpotent products and
+broad orbit search off with zero rounds. The protocol is `lopper-paper-table-v2`;
+historical data are not mixed into this rerun.
+
+Results go to `experiments/results/optimizations_serial_paper/`. The directory
+contains a frozen worker executable, input/executable hashes, explicit settings,
+raw observations and a complete profile log for each measurement. Repeating the
+same command resumes matching results. The paper fragment is
+`optimization_step_impact_table.tex`, with raw factors in `step_factors.csv`.
+Factors use equal-weight means of seed medians; missing or failed seeds never
+silently disappear from an average. Existing percentage reports are also retained.
 
 Use the [current explanation](../output/pdf/lopper_optimizations.pdf) for names,
 defaults and mathematical details. Historical backfill/replay helpers retain their

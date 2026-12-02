@@ -107,6 +107,8 @@ Pruning defaults to **one worker**, with computational parallelism off.
 and a larger value enables every compatible parallel path within that total
 worker budget. No separate I/K parallelization switches remain. This works
 with the default build; no extra CMake settings or OpenMP are needed.
+With `--aida`, AIDA decomposes the input and the pruned module with the same
+number of threads; its output does not depend on it.
 The same budget covers preparation: End_0 and the shifted Hom/quotient solve
 run concurrently, and local degree computations, relation reducers, coefficient
 normalization and reduction against the fixed quotient subspace use parallel

@@ -84,7 +84,8 @@ int main(int argc, char** argv) {
 #endif
 #ifdef PRUNING_WITH_AIDA
         if (options.aida)
-            compare_decompositions(input, output, output_prefix, options.aida_output == "block-diagonal");
+            compare_decompositions(input, output, output_prefix, options.aida_output == "block-diagonal",
+                                   options.pruning_options.threads);
 #endif
         return 0;
     } catch (const std::exception& error) {

@@ -15,6 +15,6 @@ Module compare_pruning(const Module& input, const Epsilon& epsilon, const std::f
 void write_hilbert_images(Module& input, Module& output, const std::filesystem::path& prefix, int size);
 #ifdef PRUNING_WITH_AIDA
 void compare_decompositions(const CliModule& input, const CliModule& output, const std::filesystem::path& prefix,
-                            bool block_diagonal = false);
+                            bool block_diagonal = false, int threads = 1);
 #endif
 }

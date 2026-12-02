@@ -82,10 +82,12 @@ enum class DecompositionFiles { none, sccsum, block_diagonal };
 
 // Decomposes in place and builds one summand at a time, so no summand keeps a copy of
 // the presentation's grid. sccsum writes <stem>.sccsum; block_diagonal writes AIDA's -d
-// files <stem>_block_diagonal.scc and <stem>_block_diagonal.summands.
+// files <stem>_block_diagonal.scc and <stem>_block_diagonal.summands. AIDA's output does
+// not depend on threads.
 template<class Matrix>
 Decomposition decompose(const graded_linalg::Module<Matrix>& module,
-                        DecompositionFiles files = DecompositionFiles::none, const std::string& stem = {}) {
+                        DecompositionFiles files = DecompositionFiles::none, const std::string& stem = {},
+                        int threads = 1) {
     using Degree = typename Matrix::degree_type;
     using Index = graded_linalg::matrix_index_t<Matrix>;
     using AidaMatrix = graded_linalg::GridGradedSparseMatrix<typename Degree::value_type,
@@ -100,6 +102,7 @@ Decomposition decompose(const graded_linalg::Module<Matrix>& module,
         working.sort_compatibly();
         Decomposer decomposer;
         decomposer.config.sort = true;
+        decomposer.config.threads = threads;
         decomposer(working, summands);
     }
     const AidaMatrix& matrix = working.presentation();
@@ -144,7 +147,7 @@ Decomposition decompose(const graded_linalg::Module<Matrix>& module,
 } // namespace
 
 void compare_decompositions(const CliModule& input, const CliModule& output, const fs::path& prefix,
-                            bool block_diagonal) {
+                            bool block_diagonal, int threads) {
     const auto files = block_diagonal ? DecompositionFiles::block_diagonal : DecompositionFiles::sccsum;
     const auto before_stem=prefix.string()+"_input_decomposition";
     const auto after_stem=prefix.string()+"_output_decomposition";
@@ -153,9 +156,9 @@ void compare_decompositions(const CliModule& input, const CliModule& output, con
                               : stem + ".sccsum";
     };
     std::cout << "Running AIDA on the input module...\n" << std::flush;
-    auto before=decompose(input,files,before_stem);
+    auto before=decompose(input,files,before_stem,threads);
     std::cout << "Running AIDA on the pruned module...\n" << std::flush;
-    auto after=decompose(output,files,after_stem);
+    auto after=decompose(output,files,after_stem,threads);
     int shared=0;
     for (const auto& entry : before.signatures) {
         auto found=after.signatures.find(entry.first);

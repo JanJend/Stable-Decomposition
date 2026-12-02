@@ -41,7 +41,7 @@ ProgramOptions parse_arguments(int argc, char** argv, int parameters) {
     app.add_flag("--profile", opts.profile, "Print module pruning operation timings")
         ->excludes(old)->excludes(compare);
     app.add_option("--parallelise,--threads", opts.pruning_options.threads,
-                   "Module: sole parallelism control; 1 = serial, N > 1 = all compatible parallel paths with N total workers (default: 1)")
+                   "Module: sole parallelism control; 1 = serial, N > 1 = all compatible parallel paths with N total workers, also for --aida (default: 1)")
         ->check(CLI::PositiveNumber)->trigger_on_parse()->excludes(old)->excludes(compare);
     app.add_flag_function("--no-parallelise", [&](std::int64_t) { opts.pruning_options.threads = 1; },
                           "Parallelise off: use one worker")->trigger_on_parse()->excludes(old)->excludes(compare);

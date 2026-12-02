@@ -5,7 +5,7 @@
 namespace stable_decomposition {
 
 // Named pruning steps default to on, except IFast and effective Parallelise.
-// Hom uses Algorithm A-1/2 serially and Algorithm B with more than one worker.
+// Hom uses Algorithm B.
 // PivotIndex, KDeferReduce and ProgressThrottle are unconditional.
 struct PruningOptions {
     bool proj_solve = true;
@@ -13,9 +13,9 @@ struct PruningOptions {
     bool composition_generators = true; // Master switch for all composition stages.
     bool k_batch = true;
     bool k_filter = true; // Drop zero/graded-duplicate columns; batch by retained columns.
-    graded_linalg::HomAlgorithm hom_algorithm = graded_linalg::HomAlgorithm::optimised;
-    // threads > 1: replace hom_algorithm by B, whose local cokernels run in parallel.
-    bool parallel_hom_exactness = true;
+    graded_linalg::HomAlgorithm hom_algorithm = graded_linalg::HomAlgorithm::hom_exactness;
+    // threads > 1: replace another hom_algorithm by B.
+    bool parallel_hom_exactness = false;
     bool restrict_maps = true; // Section 1.3: select independent restrictions at each pass start.
     std::string k_selection = "auto"; // auto | always | never; global adaptive switch still takes precedence.
     bool i_target_reuse = true;

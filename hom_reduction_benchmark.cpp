@@ -15,6 +15,8 @@ namespace sd = stable_decomposition;
 namespace gl = graded_linalg;
 using Coefficients = gl::SparseMatrix<std::ptrdiff_t, gl::DefaultSparseStorage<std::ptrdiff_t>>;
 using Clock = std::chrono::steady_clock;
+// Fixed protocol: the benchmark scripts require A-1/2, not the pruning default.
+constexpr auto hom_algorithm = gl::HomAlgorithm::optimised;
 
 template<class Function>
 auto timed(double& seconds, Function operation) {
@@ -41,7 +43,7 @@ void benchmark(std::ostream& out, const std::shared_ptr<const sd::Module>& input
     source.compute_rows_forward();
     double hom_seconds, quotient_seconds;
     auto hom = timed(hom_seconds, [&] {
-        return gl::hom_space_coefficients(source, eta.target()->presentation(), sd::PruningOptions{}.hom_algorithm);
+        return gl::hom_space_coefficients(source, eta.target()->presentation(), hom_algorithm);
     });
     row("End_d_basis", hom.get_num_cols(), hom.get_num_cols(), hom_seconds);
 
@@ -212,8 +214,8 @@ int main(int argc, char** argv) {
         "Stage times are incremental; totals include the shared End_0 computation.\n"
         "--adaptive additionally runs pruning with --compare-methods.\n";
     if (argc == 2 && std::string(argv[1]) == "--help") {
-        std::cout << usage << "hom_algorithm=" << gl::hom_algorithm_name(sd::PruningOptions{}.hom_algorithm)
-                  << " (pruning default)\n"
+        std::cout << usage << "hom_algorithm=" << gl::hom_algorithm_name(hom_algorithm)
+                  << " (fixed protocol)\n"
                   << "end_size_pipeline=2\n" // Summary counts include passes with selection disabled.
                   << "--composition-orbit-seed-mode sum|random|hybrid (default: hybrid)\n"
                   << "--scaled-seeds (default) | --no-scaled-seeds: dimension-dependent or fixed seed budgets\n";
@@ -300,9 +302,9 @@ int main(int argc, char** argv) {
         sd::print_composition_options(report, methods);
         double end_seconds;
         const auto end = timed(end_seconds, [&] {
-            return gl::hom_space_coefficients(source, source, sd::PruningOptions{}.hom_algorithm);
+            return gl::hom_space_coefficients(source, source, hom_algorithm);
         });
-        report << "hom_algorithm=" << gl::hom_algorithm_name(sd::PruningOptions{}.hom_algorithm) << '\n'
+        report << "hom_algorithm=" << gl::hom_algorithm_name(hom_algorithm) << '\n'
                << "End_0_dimension=" << end.get_num_cols() << " seconds=" << end_seconds << '\n'
                << "# Incremental seconds; I/K sizes are left/right counts. Generators are heuristic.\n"
                << "# Input loading, sorting and benchmark-only copies are excluded.\n" << std::flush;

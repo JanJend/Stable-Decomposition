@@ -81,16 +81,15 @@ ProgramOptions parse_arguments(int argc, char** argv, int parameters) {
                  "Module: discard zero/graded-duplicate K columns and batch by retained columns (default: on; supersedes amortize-reductions)")->excludes(old)->excludes(compare);
     app.add_flag("--thm32,!--no-thm32,!--full-end-space", opts.pruning_options.thm32,
                  "Thm32: quotient shifted End by the canonical shift image of End_0 (default: on)")->excludes(old)->excludes(compare);
-    std::string hom_algorithm = "optimised";
-    auto* hom_algorithm_option = app.add_option("--hom-algorithm", hom_algorithm,
-                   "Module Hom algorithm: optimised (A-1/2, default), hom-exactness (B), full-restriction (A); "
-                   "an explicit choice also applies with more than one worker")
+    std::string hom_algorithm = "hom-exactness";
+    app.add_option("--hom-algorithm", hom_algorithm,
+                   "Module Hom algorithm: hom-exactness (B, default), optimised (A-1/2), full-restriction (A)")
         ->check(CLI::IsMember({"optimised", "full-restriction", "hom-exactness"}))
         ->excludes(old)->excludes(compare);
-    auto* parallel_hom_option = app.add_flag("--parallel-hom-exactness,!--no-parallel-hom-exactness",
+    app.add_flag("--parallel-hom-exactness,!--no-parallel-hom-exactness",
                  opts.pruning_options.parallel_hom_exactness,
-                 "Module: with --threads > 1, solve Hom with B (hom-exactness), whose local cokernels run in parallel "
-                 "(default: on unless --hom-algorithm is given)")->excludes(old)->excludes(compare);
+                 "Module: with --threads > 1, solve Hom with B (hom-exactness) whatever --hom-algorithm selects "
+                 "(default: off)")->excludes(old)->excludes(compare);
     app.add_flag("--restrict,!--no-restrict,--adaptive-restriction,!--no-adaptive-restriction", opts.pruning_options.restrict_maps,
                  "Module: remove dependent restrictions in each I/K pass (default: on)")->excludes(old)->excludes(compare);
     app.add_option("--k-selection", opts.pruning_options.k_selection,
@@ -134,8 +133,6 @@ ProgramOptions parse_arguments(int argc, char** argv, int parameters) {
     using graded_linalg::HomAlgorithm;
     opts.pruning_options.hom_algorithm = hom_algorithm == "full-restriction" ? HomAlgorithm::full_restriction
         : hom_algorithm == "hom-exactness" ? HomAlgorithm::hom_exactness : HomAlgorithm::optimised;
-    if (hom_algorithm_option->count() && !parallel_hom_option->count())
-        opts.pruning_options.parallel_hom_exactness = false;
     if (all_optimizations) {
         auto& options = opts.pruning_options;
         options.proj_solve = options.composition_generators = options.k_batch = true;

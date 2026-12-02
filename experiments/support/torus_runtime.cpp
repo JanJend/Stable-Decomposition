@@ -127,7 +127,7 @@ int main(int argc, char** argv) {
             }
         }
         options.threads = static_cast<int>(threads);
-        options.parallel_hom_exactness = false; // Fixed A-1/2 protocol.
+        options.hom_algorithm = graded_linalg::HomAlgorithm::optimised; // Fixed A-1/2 protocol.
         std::cerr << "Column storage: " << sd::column_storage << "; threads=" << options.threads << '\n';
         sd::print_composition_options(std::cerr, options.composition_budget, options.composition_generators);
         const auto origin = Clock::now();

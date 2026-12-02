@@ -78,8 +78,9 @@ grouping. Thus there are ten configurations, including Base.
 Every other optimization has an explicit fixed setting: IPreInt, KBatch, KFilter,
 IReduceBatch and BudgetScale on, KRestrictAuto, optimised Hom, compact columns,
 and zero NilpotentSample/E0BroadOrbit rounds. The benchmark passes
-\cmd{--hom-algorithm=optimised} explicitly, which turns ParallelHomB off, so
-the Parallelise configuration also solves Hom with A-1/2.
+\cmd{--hom-algorithm=optimised} explicitly and ParallelHomB is off, so every
+configuration, including Parallelise, solves Hom with A-1/2 rather than the
+production default B.
 Only the nine named switches are timed as experimental changes. A phase that
 has no applicable work can have no effective gain. In particular QDirect
 requires Thm32 and A-1/2.
@@ -135,7 +136,7 @@ separate switches: the former changes the family used, the latter its constructi
 \code{End_d_0_coefficients}.
 
 \clearpage\section{QDirect}\label{sec:direct-q}
-\textbf{Default and controls.} On; effective with Thm32 and A-1/2. \path{--[no-]q-direct}.
+\textbf{Default and controls.} On, but it runs only with Thm32 and A-1/2; with the default Hom algorithm B (\autoref{sec:hom-solver-control}) it does not run. \path{--[no-]q-direct}.
 
 
 Compute the shifted A-1/2 solution space once and identify the canonical shift
@@ -367,8 +368,8 @@ summands do not change the sum. I/K phases themselves can also run concurrently.
 These are the independent computations behind the manuscript's parallelisation
 paragraph. IFast invalidates inner-I independence, so inner I groups are then
 sequential. It does not prevent K grouping or I/K phase overlap.
-With more than one worker, ParallelHomB (\autoref{sec:parallel-hom-b}) also
-replaces the default Hom solver by Algorithm B.
+The default Hom solver B computes its local reductions with the workers as
+well (\autoref{sec:relation-tree}).
 
 One shared budget bounds computational workers. Parallelism also applies to
 compatible Hom/quotient preparation, left/right composition searches, relation
@@ -589,6 +590,234 @@ column operations; see Appendix~\ref{sec:pivot-progress}.
 \code{graded_kernel_with_pivots};\par
 pruning passes the dense-pivot option.
 
+\clearpage\section{EchelonBacksub}\label{sec:echelon-backsub}
+\textbf{Default and controls.} Always active; no switch.
+
+
+Compute the reduced column echelon form by triangular left-to-right reduction
+followed by back-substitution: in increasing pivot order, add to each column
+the already reduced columns whose pivot rows it meets. The replaced elimination
+cleared each pivot row from every other column and so tested every column for
+every pivot, quadratic in the number of columns; back-substitution touches only
+entries on pivot rows. Pruning uses full reduction in the target-relation
+reducers of QDirect, the E solve, composition generators and Restrict.
+
+Both methods give every column the same pivot row. After the earlier columns
+are used, a column is a representative of its coset modulo their span; any two
+representatives whose lowest entries avoid the earlier pivot rows have the same
+lowest entry, since their difference lies in the span and its lowest entry would
+be a pivot row. The reduced echelon form is unique given these pivots, so the
+reduced matrix and the pivot map are unchanged.
+
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/matrices/base.hpp}:\par
+\code{MatrixUtil::column_reduction}.
+
+\clearpage\section{TriangularCokernel}\label{sec:triangular-cokernel}
+\textbf{Default and controls.} Always active in the A-1/2 Hom solver where
+RelationTree (\autoref{sec:relation-tree}) does not apply; no switch.
+
+
+At each source generator degree the A-1/2 solver needs the target generators
+outside the pivot rows of the target relations of lower degree; they index the
+Q unknowns. Only this pivot set is used, and triangular reduction finds the same
+pivot rows as full reduction (Section~\ref{sec:echelon-backsub}), so the solver
+reduces triangularly and skips back-substitution. The restricted relation matrix
+is also moved out of the degree restriction instead of copied. The unknowns,
+the linear system and its solution are unchanged.
+
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/hom_algorithms.hpp}:\par
+\code{hom_space_optimised_impl} (both modes);\par
+\path{../Persistence-Algebra/include/grlina/matrices/graded.hpp}:\par
+\code{GradedSparseMatrix::map_at_degree_pair}.
+
+\clearpage\section{KernelPivotArray}\label{sec:kernel-pivot-array}
+\textbf{Default and controls.} Always active in ungraded kernel computations
+whose row range is at most four times the column count plus 4096; no switch.
+
+
+Ungraded kernels, among them the linear systems of all three Hom algorithms,
+reduce triangularly and record the column operations. Store the owner of each
+pivot row in a row-indexed vector instead of a hash map, as PivotIndex does for
+graded kernels (Section~\ref{sec:dense-pivots}). The rows of the A-1/2 system
+encode pairs of a source relation and a target generator, so the row range can
+exceed the column count. The vector is used only if the row range is at most
+four times the column count plus 4096; it then costs no more than the identity
+matrix of column operations that is allocated anyway. Otherwise, or if pivots
+were already recorded, the hash map is used as before. The kernel columns are
+moved out of the operation matrix instead of copied. With the vector, the hash
+map of pivots is not filled; no caller reads it after a kernel computation.
+
+\textbf{Costs.} Single runs on 1 December 2026, on an Apple machine with 8
+performance and 4 efficiency cores, computed the coefficients of
+$\End_0(X)$ with A-1/2 and 12 workers, outside pruning:
+\begin{center}\small
+\begin{tabular}{lrrrr}
+input (generators) & time before & time after & peak before & peak after\\\hline
+\path{T_A_ROI_36_locations_CD8_H1} (2\,190) & 0.63\,s & 0.42\,s & 367\,MB & 274\,MB\\
+\path{torus_uni_640_1_H1} (2\,236) & 0.96\,s & 0.72\,s & 387\,MB & 302\,MB\\
+truncated \path{LargeHypoxicRegion_H1} (6\,696) & 4.06\,s & 2.17\,s & 2\,304\,MB & 2\,031\,MB
+\end{tabular}\end{center}
+On the last input with one worker, the time fell from 6.84\,s to 4.89\,s. The
+A-1/2 system there has 15.8 million columns and a row range of 45 million.
+
+\textbf{Correctness.} The vector and the hash map represent the same partial
+function from pivot rows to columns, so the reduction chooses the same reducers
+and performs the same column operations (Appendix~\ref{sec:pivot-progress}).
+The kernel basis and its column order are unchanged. The computed Hom
+coefficients of A-1/2 and B were identical, compared by checksum, on the three
+inputs above.
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/matrices/base.hpp}:\par
+\code{MatrixUtil::kernel},
+\code{MatrixUtil::column_reduction_triangular_with_memory_dense}.
+
+\clearpage\section{ExactnessGeneratorBases}\label{sec:exactness-generator-bases}
+\textbf{Default and controls.} Always active in Hom Algorithm B where
+RelationTree (\autoref{sec:relation-tree}) does not apply; no switch.
+B is the default Hom algorithm of pruning
+(\autoref{sec:hom-solver-control}).
+
+
+Algorithm B computes a local cokernel of the target presentation at every
+generator and relation degree of the source. At a relation degree it needs the
+full cokernel matrix, which expresses every generator in the local basis. At a
+generator degree it uses only the basis, the generators outside the pivot rows,
+which indexes columns of $S$. There, reduce triangularly and read off the basis,
+skipping back-substitution and the cokernel matrix.
+
+\textbf{Costs.} Together with KernelPivotArray, in the setting of that section,
+B took 0.19\,s instead of 0.22\,s, 0.23\,s instead of 0.27\,s, and 1.39\,s
+instead of 1.59\,s on the three inputs.
+
+\textbf{Correctness.} Triangular and full reduction have the same pivot rows
+(Section~\ref{sec:echelon-backsub}), so the basis, $S$ and the solution are
+unchanged. The coefficients were identical on the three inputs.
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/hom_algorithms.hpp}:\par
+\code{hom_exactness_system}.
+
+\clearpage\section{RelationTree}\label{sec:relation-tree}
+\textbf{Default and controls.} Always active for two-parameter coordinate
+degrees; no switch. It computes the local relation reductions of Algorithm B and
+the local bases of A-1/2. Other degree types, grid-backed matrices in A-1/2, and
+A-1/2 with restricted target rows keep the per-degree reductions of
+TriangularCokernel and ExactnessGeneratorBases.
+
+
+At many degrees $g$ of the source, the Hom solvers need the target relations of
+degree at most $g$. Their pivot rows give the local cokernel basis, and normal
+forms express target generators in that basis. Instead of extracting and
+reducing this matrix from scratch at every degree, visit the degrees in a tree.
+Each node is labelled by the componentwise minimum of the degrees below it;
+degrees are split at the median, alternately by the two coordinates, and the
+leaves are the degrees. A depth-first traversal keeps one triangular reduction
+as a stack. Entering a node appends and reduces the relations of degree at most
+its label that its parent did not contain. Leaving it pops them, which restores
+the parent's reduction, because triangular reduction changes only the appended
+column. Candidate relations are passed down and restricted to those below the
+componentwise maximum of each subtree, so no node scans all relations. At a leaf
+the pivot set gives the basis, and the normal form of a row set is obtained by
+repeatedly adding the column whose pivot is its largest pivot entry. With $N>1$
+workers, about $4N$ subtrees are traversed independently, each starting from
+scratch at its root.
+
+Algorithm B makes two traversals. Over the generator degrees of the source it
+reads the bases that index the column blocks of $S$. Over the relation degrees
+it computes normal forms only of the basis generators at the degrees of the
+generators of each relation. A-1/2 makes one traversal over the generator
+degrees of the source.
+
+\textbf{Costs.} Counting the relation columns appended in total by one worker,
+with all generator and relation degrees of $X$ as degrees, the tree appends 0.15 instead
+of 3.7 million on \path{T_A_ROI_36_locations_CD8_H1}, 1.3 instead of 72.6 million
+on \path{LargeHypoxicRegion_subsample_5120_H1}, and 6.5 instead of 648 million
+on the full \path{LargeHypoxicRegion_H1}. The following single runs on
+1 December 2026 compare the coefficients of $\End_0(X)$, outside pruning,
+before and after RelationTree and BatchedNormalForms
+(\autoref{sec:batched-normal-forms}) together, in the setting of
+KernelPivotArray (\autoref{sec:kernel-pivot-array}):
+\begin{center}\small
+\begin{tabular}{lrrrr}
+input, algorithm, workers & time before & time after & peak before & peak after\\\hline
+\path{T_A_ROI_36_locations_CD8_H1}, B, 12 & 0.22\,s & 0.04\,s & 179\,MB & 30\,MB\\
+\path{torus_uni_640_1_H1}, B, 12 & 0.24\,s & 0.05\,s & 166\,MB & 28\,MB\\
+truncated \path{LargeHypoxicRegion_H1}, B, 12 & 1.36\,s & 0.28\,s & 1\,592\,MB & 325\,MB\\
+truncated \path{LargeHypoxicRegion_H1}, B, 1 & 6.58\,s & 0.66\,s & 1\,660\,MB & 312\,MB\\
+\path{T_A_ROI_36_locations_CD8_H1}, A-1/2, 12 & 0.44\,s & 0.36\,s & 287\,MB & 278\,MB\\
+\path{torus_uni_640_1_H1}, A-1/2, 12 & 0.73\,s & 0.63\,s & 306\,MB & 317\,MB\\
+truncated \path{LargeHypoxicRegion_H1}, A-1/2, 12 & 2.15\,s & 1.37\,s & 2\,150\,MB & 1\,677\,MB\\
+truncated \path{LargeHypoxicRegion_H1}, A-1/2, 1 & 4.81\,s & 1.95\,s & 2\,160\,MB & 1\,674\,MB
+\end{tabular}\end{center}
+Each worker holds at most one reduction of the target relations. Inside
+pruning, single \path{lopper} runs with 12 workers and $\eps=1\%$, in the
+setting of the later measurements of ParallelHomB
+(\autoref{sec:parallel-hom-b}), gave these Hom preparation times (End\_d/0):
+\begin{center}\small
+\begin{tabular}{lrrrr}
+input (generators) & B before & B after & A-1/2 before & A-1/2 after\\\hline
+\path{torus_uni_640_1_H1} (2\,236) & 1.5\,s & 1.0\,s & 2.4\,s & 2.3\,s\\
+\path{T_A_ROI_36_locations_CD8_H1} (2\,190) & 1.1\,s & 0.7\,s & 1.5\,s & 1.4\,s\\
+\path{LargeHypoxicRegion_subsample_5120_H1} (8\,349) & 18\,s & 7.7\,s & 56\,s & 48\,s
+\end{tabular}\end{center}
+With B, the total times fell from 7.9 to 7.5\,s, from 3.0 to 2.5\,s and from 67 to
+55\,s. The pruned outputs of A-1/2 and B were isomorphic.
+
+\textbf{Correctness.} Let $\alpha\le\beta$. A relation of degree at most $\alpha$
+has nonzero entries only at generators of degree at most $\alpha$, so a
+triangular reduction of the relations of degree at most $\alpha$ stays
+triangular inside the relations at $\beta$, and appending the others in any
+order gives a triangular reduction at $\beta$. The pivot rows of a triangular
+basis are exactly the largest rows of the nonzero vectors of its span, so they
+depend only on the span (Section~\ref{sec:echelon-backsub}). The normal form,
+the representative of a coset without pivot entries, is unique: the difference
+of two such representatives lies in the span and has no pivot entry, so it is
+zero. Hence the bases, the normal forms, $S$ and every output are those of
+per-degree reductions. The computed coefficients were identical, compared by
+checksum, for both algorithms on the three inputs above, and the regression
+suite compares the traversal with independent reductions at every grade.
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/graded_linear_system.hpp}:\par
+\code{RelationReduction}, \code{for_each_relation_reduction};\par
+\path{../Persistence-Algebra/include/grlina/hom_algorithms.hpp}:\par
+\code{hom_exactness_system}, \code{hom_space_optimised_impl}.
+
+\clearpage\section{BatchedNormalForms}\label{sec:batched-normal-forms}
+\textbf{Default and controls.} Always active; no switch.
+
+
+Map coefficients are normalised modulo the target relations at the degree of
+each source generator. \code{MapCoefficientContext} used to prepare a fully
+reduced relation basis for every source degree when it was constructed. It now
+prepares these bases only when a caller asks for a single normal form. Whole
+families are normalised in one RelationTree traversal over the source degrees
+that occur, without storing per-degree bases: the Hom coefficients of all three
+algorithms, the QDirect values, and the normalisation of the quotient
+denominator in the two-solve construction.
+
+\textbf{Costs.} A profile of the Hom preparation of pruning with B and 12
+workers on \path{LargeHypoxicRegion_subsample_5120_H1}, before this change,
+attributed 44\% of the busy samples to preparing these bases and 56\% to the
+local cokernels of B. The context now stores a copy of the target presentation.
+Callers that still request single normal forms, such as the composition
+searches, prepare the bases once on first use, thread-safely.
+
+\textbf{Correctness.} Normal forms are unique (\autoref{sec:relation-tree}), so
+each column and the column order are unchanged.
+
+\textbf{Implementation.}\par
+\path{../Persistence-Algebra/include/grlina/matrices/matrix_algorithms.hpp}:\par
+\code{MapCoefficientContext::normalize_columns}, \code{normalize},
+\code{reducer_at};\par
+\path{../Persistence-Algebra/include/grlina/hom_algorithms.hpp}:\par
+\code{hom_basis_coefficients}, \code{hom_shift_quotient_coefficients}.
+
 \clearpage\section{LazyMaps}\label{sec:lazy-maps}
 \textbf{Default and controls.} Always active; no switch.
 
@@ -715,7 +944,7 @@ remain within measured pruning time; output devices can still affect cost.
 \code{print_progress}.
 
 \clearpage\section{Hom solver selection}\label{sec:hom-solver-control}
-\textbf{Default and controls.} A-1/2 (\texttt{optimised}) with one worker; with more than one worker ParallelHomB (\autoref{sec:parallel-hom-b}) substitutes B. \cmd{--hom-algorithm optimised|hom-exactness|full-restriction}; an explicit choice also applies with more than one worker.
+\textbf{Default and controls.} \cmd{--hom-algorithm hom-exactness|optimised|full-restriction}; the default is B (\texttt{hom-exactness}) with any number of workers. With another choice and more than one worker, an enabled ParallelHomB (\autoref{sec:parallel-hom-b}) substitutes B.
 
 
 Choose the Hom algorithm (A-1/2, B, or A). All compute the same module-map space,
@@ -723,6 +952,18 @@ though basis representatives and cost can differ. The QDirect single-solve
 shortcut is specific to A-1/2; the other algorithms retain the exact two-solve
 construction. Choosing a solver does not enable every other optimization.
 The current benchmark fixes A-1/2; the regression suite compares all three.
+B became the default on 1 December 2026, after RelationTree
+(\autoref{sec:relation-tree}) made it faster than A-1/2 also with one worker.
+Single \path{lopper} runs with one worker and $\eps=1\%$, on the machine of
+KernelPivotArray (\autoref{sec:kernel-pivot-array}), gave:
+\begin{center}\small
+\begin{tabular}{lrrrr}
+input (generators) & total B & total A-1/2 & End\_d/0 B & End\_d/0 A-1/2\\\hline
+\path{torus_uni_640_1_H1} (2\,236) & 21.4\,s & 26.6\,s & 4.2\,s & 7.0\,s\\
+\path{T_A_ROI_36_locations_CD8_H1} (2\,190) & 8.1\,s & 9.5\,s & 2.6\,s & 4.1\,s\\
+\path{LargeHypoxicRegion_subsample_5120_H1} (8\,349) & 213\,s & 287\,s & 33\,s & 99\,s
+\end{tabular}\end{center}
+The pruned outputs of the two algorithms were isomorphic.
 
 
 \textbf{Implementation.}\par
@@ -730,15 +971,17 @@ The current benchmark fixes A-1/2; the regression suite compares all three.
 \path{../Persistence-Algebra/include/grlina/hom_algorithms.hpp}.
 
 \clearpage\section{ParallelHomB}\label{sec:parallel-hom-b}
-\textbf{Default and controls.} On, but it acts only with more than one worker. \path{--[no-]parallel-hom-exactness}. An explicit \cmd{--hom-algorithm} turns it off unless \cmd{--parallel-hom-exactness} is also given. In code: \code{PruningOptions::parallel_hom_exactness}.
+\textbf{Default and controls.} Off. When enabled, with more than one worker it replaces a selected algorithm other than B by B. Since B is the default Hom algorithm (\autoref{sec:hom-solver-control}), it matters only together with \cmd{--hom-algorithm}. \path{--[no-]parallel-hom-exactness}. In code: \code{PruningOptions::parallel_hom_exactness}.
 
 With $N>1$ workers, every Hom solve of the preparation phase uses Algorithm B
 instead of \code{PruningOptions::hom_algorithm}; with one worker the selected
 algorithm is used unchanged. The solves affected are $E=\End_0(X)$, the shifted
 $H=\Hom(X,X(\delta))$, and the quotient construction. Algorithm B builds a
 matrix $S$ from the local cokernels of the target presentation at every
-generator and relation degree of the source. These local cokernels are
-independent and are computed by up to $N$ workers. The column blocks of $S$, one
+generator and relation degree of the source. For two-parameter degrees they
+come from RelationTree (\autoref{sec:relation-tree}), whose subtrees run on up
+to $N$ workers; otherwise the local cokernels are independent jobs for up to
+$N$ workers. The column blocks of $S$, one
 per source generator, are assembled the same way. The kernel of $S$ is a single
 sparse column reduction and remains sequential. The conversion of kernel vectors
 into normalized map coefficients is again parallel, apart from a final
@@ -749,28 +992,59 @@ ParallelHomB, the quotient therefore uses the exact two-solve construction:
 $E$ and $H$ are solved concurrently on half the workers each, and $\eta E$ is
 then reduced out of $H$. Composition selection uses the same substitution.
 The worker count is still a single shared budget. The fixed-protocol
-experiment workers \path{pruning_torus_runtime} and \path{pruning_random_runtime}
-set the switch off, because their reports state A-1/2. The paper benchmark
-selects A-1/2 explicitly (see the overview).
+experiment workers \path{pruning_torus_runtime} and \path{pruning_random_runtime},
+and \path{hom_reduction_benchmark}, select A-1/2 explicitly, because their
+reports state A-1/2. The paper benchmark selects A-1/2 explicitly as well (see
+the overview).
 
-\textbf{Costs.} On one input, Algorithm B spent almost all of its time on the
-local cokernels and almost none on the kernel of $S$. This is an isolated Hom
-measurement, not a pruning benchmark. The input was a 6\,696-generator degree
-truncation of the \path{LargeHypoxicRegion_H1} presentation, and the Hom space
-was $\End_0(X)$, of dimension 456\,779. On 12 workers the assembly of $S$ ran
-8.5 times faster than on one worker (123\,s against 14.5\,s), and the complete
-coefficient computation 7.4 times faster (187\,s against 25\,s). This was
-measured on an Apple machine with 8 performance and 4 efficiency cores. Without
-QDirect, B performs two Hom solves where A-1/2 performs one, so ParallelHomB is
-not guaranteed to be faster for every input. Disable it to compare.
+\textbf{Costs.} \emph{Historical measurements}, taken in the early morning of
+1 December 2026 with the code of that time, on an Apple machine with 8
+performance and 4 efficiency cores. In an isolated Hom measurement, Algorithm B
+spent almost all of its time on the local cokernels and almost none on the
+kernel of $S$. The input was a 6\,696-generator degree truncation of the
+\path{LargeHypoxicRegion_H1} presentation, and the Hom space was $\End_0(X)$, of
+dimension 456\,779. On 12 workers the assembly of $S$ ran 8.5 times faster than
+on one worker (123\,s against 14.5\,s), and the complete coefficient computation
+7.4 times faster (187\,s against 25\,s). Single \path{lopper} runs with 12 workers
+and $\eps=1\%$ then compared B (switch on) with A-1/2 (switch off). On all three
+inputs, the Hom preparation (End\_d/0) was slower with B:
+\begin{center}\small
+\begin{tabular}{lrrrr}
+input (generators) & total B & total A-1/2 & End\_d/0 B & End\_d/0 A-1/2\\\hline
+\path{torus_uni_640_1_H1} (2\,236) & 14.9\,s & 14.8\,s & 4.7\,s & 4.4\,s\\
+\path{T_A_ROI_36_locations_CD8_H1} (2\,190) & 10.6\,s & 9.6\,s & 4.6\,s & 3.6\,s\\
+\path{LargeHypoxicRegion_subsample_5120_H1} (8\,349) & 685\,s & 704\,s & 334\,s & 263\,s
+\end{tabular}\end{center}
+The default was briefly set to off on the basis of these measurements.
+
+\emph{Later measurements}, taken later on 1 December 2026 on the same machine
+with the same settings, before RelationTree, with code including EchelonBacksub,
+KernelPivotArray and ExactnessGeneratorBases (Sections~\ref{sec:echelon-backsub},
+\ref{sec:kernel-pivot-array} and~\ref{sec:exactness-generator-bases}):
+\begin{center}\small
+\begin{tabular}{lrrrr}
+input (generators) & total B & total A-1/2 & End\_d/0 B & End\_d/0 A-1/2\\\hline
+\path{torus_uni_640_1_H1} (2\,236) & 7.9\,s & 9.9\,s & 1.5\,s & 2.4\,s\\
+\path{T_A_ROI_36_locations_CD8_H1} (2\,190) & 3.0\,s & 3.3\,s & 1.1\,s & 1.5\,s\\
+\path{LargeHypoxicRegion_subsample_5120_H1} (8\,349) & 67\,s & 107\,s & 18\,s & 56\,s
+\end{tabular}\end{center}
+B was then faster on all three inputs, so ParallelHomB was turned on by
+default again. RelationTree widened the gap further (\autoref{sec:relation-tree}),
+also with one worker, so B became the default Hom algorithm and ParallelHomB
+was turned off (\autoref{sec:hom-solver-control}).
+In the isolated measurement above, the
+coefficients of $\End_0(X)$ took 1.39\,s with B and 2.04\,s with A-1/2 on 12
+workers. In both series the two algorithms produce different composition
+families, so the I and K loops do different amounts of work; the pruned
+outputs were checked to be isomorphic.
 
 \textbf{Correctness.} All three algorithms compute the same space of module
 maps. The quotient $Q=H/\eta E$ and the I/K iterations depend only on the spans
 of these families (\autoref{app:morphism-families}). Basis representatives may
-differ from those chosen by A-1/2. The regression suite checks that 1--4
-workers, which now use B by default, reproduce the serial A-1/2 pruning pair,
-iteration counts and restriction counts. It also checks each algorithm pinned
-with three workers.
+differ from those chosen by A-1/2. The regression suite checks that 1--4 workers
+reproduce the serial pruning pair of the default B, iteration counts and
+restriction counts. It also checks each algorithm with one and three workers,
+and the switch on the command line.
 
 \textbf{Implementation.}\par
 \path{include/pruning_options.hpp}:\par
@@ -960,11 +1234,11 @@ All three return actual Hom bases. They are selected through
 reduction is the same in every case. None is asserted to be uniformly faster.
 For example, \code{End_d_0(eta_d, false, HomAlgorithm::hom_exactness)}
 selects Algorithm B. Composition selection respects the same choice. The CLI and
-\code{PruningOptions} default to A-1/2, as do the bare \code{End_d_0}
-overloads. With more than one worker, ParallelHomB
-(\autoref{sec:parallel-hom-b}) substitutes B unless the algorithm was chosen
-explicitly. Every benchmark configuration selects A-1/2 explicitly; B is
-available through \code{--hom-algorithm=hom-exactness}.
+\code{PruningOptions} default to B; the bare library \code{End_d_0}
+overloads still default to A-1/2. With more than one worker, an enabled
+ParallelHomB (\autoref{sec:parallel-hom-b}) substitutes B for another selected
+algorithm. Every benchmark configuration selects A-1/2 explicitly through
+\code{--hom-algorithm=optimised}.
 
 In the code, the input module is \code{X} and its shifted target is
 \code{X_d}. The function \code{End_d_0} takes the actual shift $d$;
@@ -1217,8 +1491,10 @@ The numbered sections above give the current names and defaults. Thm32 selects
 Q instead of H; QDirect chooses its construction. Nilpotent and E0Orbit reduce
 the global generating families; Restrict reduces the pass-local families.
 IPreInt, ProjSolve, target reuse and cleanup policies reduce operation costs.
-Only PivotIndex, KDeferReduce and ProgressThrottle are unconditional low-level
-loop optimizations; IPreInt has an explicit off path. Parallelise requires
+Only PivotIndex, EchelonBacksub, TriangularCokernel, KernelPivotArray,
+ExactnessGeneratorBases, RelationTree, BatchedNormalForms, KDeferReduce and
+ProgressThrottle are unconditional low-level loop optimizations; IPreInt has an
+explicit off path. Parallelise requires
 multiple workers and uses fixed-target I groups only when IFast is off;
 ParallelHomB likewise acts only with multiple workers.
 The current benchmark varies exactly its nine named switches and fixes the
@@ -1399,7 +1675,9 @@ only when the integer percentage changes bounds the number of writes per
 pass by 101. These writes do not enter any algebraic computation.
 
 \paragraph{Current switch status.}
-IPreInt is independently switchable. KDeferReduce, ProgressThrottle and PivotIndex are always active.
+IPreInt is independently switchable. KDeferReduce, ProgressThrottle, PivotIndex,
+EchelonBacksub, TriangularCokernel, KernelPivotArray, ExactnessGeneratorBases,
+RelationTree and BatchedNormalForms are always active.
 Projected tracking, amortized sums, and target reuse remain optional, with
 commands and declaring headers in Sections~\ref{sec:proj}, \ref{sec:amort},
 and~\ref{sec:reuse}. The identities above justify the

@@ -115,10 +115,10 @@ lowering, seed and orbit products are evaluated in bounded parallel batches.
 Pivot insertion and greedy seed choices retain their original order. The
 left/right validity caches are separate, while quotient coordinates are prepared
 lazily once and then shared read-only. Orbit search still requires positive
-`--e0-broad-orbit-rounds`. With more than one worker, Hom solves switch from
-A-1/2 to Algorithm B, whose local cokernels are computed in parallel
-(ParallelHomB, `--no-parallel-hom-exactness` to keep A-1/2; an explicit
-`--hom-algorithm` also wins). The pruning result is unchanged.
+`--e0-broad-orbit-rounds`. The default Hom solver, Algorithm B, computes its
+local reductions in parallel. With another `--hom-algorithm`,
+`--parallel-hom-exactness` still uses B when more than one worker is used
+(ParallelHomB). The pruning result is unchanged.
 With multiple workers, I and K initially share that budget. When either loop
 finishes, the remaining loop can use the full budget for subsequent parallel
 batches. Running batches finish with their original worker count. This applies
@@ -176,7 +176,7 @@ Add these only when you need them:
 | `--no-output` | Skip the pruned SCC while keeping requested images and reports. |
 | `--profile` | Print operation timings and optimization settings. |
 | `--threads 4` | Enable all compatible parallel work with four total workers; default 1 is serial. |
-| `--no-parallel-hom-exactness` | With `--threads` above 1, keep the selected Hom algorithm instead of switching to Algorithm B. |
+| `--hom-algorithm optimised` | Solve Hom with A-1/2 instead of the default Algorithm B. |
 | `--memory-limit-mb 4096` | Stop if sampled memory use exceeds 4096 MiB; default 0 disables the limit. |
 | `--old` | Run the original matrix implementation; add `--quick` for its quick mode. |
 | `--compare` | Run both implementations and save timings and output checks; save the module implementation's result. |
@@ -213,7 +213,7 @@ The paper names are the canonical CLI names. Prefix a boolean switch with
 | Step | CLI | Default |
 | --- | --- | --- |
 | Thm32 | `--thm32` | On; use the Hom quotient |
-| QDirect | `--q-direct` | On; single shifted A-1/2 solve |
+| QDirect | `--q-direct` | On; single shifted solve, acts only with A-1/2 |
 | ProjSolve | `--proj-solve` | On |
 | IPreInt | `--i-pre-int` | On; fuse the I preimage and intersection |
 | Nilpotent | `--nilpotent` | On; elementary-factor certificates |
@@ -221,7 +221,7 @@ The paper names are the canonical CLI names. Prefix a boolean switch with
 | Restrict | `--restrict` | On for I and initially K |
 | IFast | `--i-fast` | Off; target fixed throughout each I pass |
 | Parallelise | `--parallelise N` | One worker; effectively off |
-| ParallelHomB | `--parallel-hom-exactness` | On; acts only with more than one worker and no explicit `--hom-algorithm` |
+| ParallelHomB | `--parallel-hom-exactness` | Off; with more than one worker, B replaces another selected algorithm |
 
 `--no-i-pre-int` computes and minimizes the ambient preimage before intersecting
 it with the current I. It is an actual alternative algorithm path, so IPreInt
@@ -255,11 +255,10 @@ NilpotentSample. E0Orbit and E0BroadOrbit remain independent.
 `--all-optimizations` enables the main algorithm steps including IFast and
 IPreInt, preserves the worker count and budgets, and leaves zero-round searches
 off. It is applied after parsing and overrides the algorithm flags it sets.
-`--hom-algorithm` selects A-1/2 (`optimised`, default), B (`hom-exactness`),
-or A (`full-restriction`); QDirect uses its two-solve fallback for A/B.
-ParallelHomB replaces the default A-1/2 by B when more than one worker is used.
-An explicit `--hom-algorithm` turns ParallelHomB off unless
-`--parallel-hom-exactness` is also given.
+`--hom-algorithm` selects B (`hom-exactness`, default), A-1/2 (`optimised`),
+or A (`full-restriction`); QDirect uses its two-solve fallback for A/B, so it
+acts only with `--hom-algorithm optimised`. `--parallel-hom-exactness` uses B
+instead of the selected algorithm when more than one worker is used.
 
 ### Benchmark and explanation
 

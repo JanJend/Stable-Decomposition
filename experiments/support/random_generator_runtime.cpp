@@ -43,7 +43,7 @@ void run_random_trace(const std::string& path, double percentage, int threads, s
     sd::PruningOptions options;
     options.i_fast = false;
     options.threads = threads;
-    options.parallel_hom_exactness = false; // Fixed A-1/2 protocol.
+    options.hom_algorithm = graded_linalg::HomAlgorithm::optimised; // Fixed A-1/2 protocol.
     const auto metadata = [&] {
         report << "\"trace_clock\":\"awake\",\"parameters\":" << Dimension << ",\"epsilon\":[";
         for (std::size_t a = 0; a < Dimension; ++a) report << (a ? "," : "") << epsilon[a];

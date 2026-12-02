@@ -131,12 +131,14 @@ TEST_CASE("CLI stores epsilon with a historical delta spelling") {
     CHECK(defaults.threads == 1);
     CHECK(parse({"pruning", "input.scc", "--threads", "1"}).pruning_options.threads == 1);
     CHECK(parse({"pruning", "input.scc", "--threads", "3"}).pruning_options.threads == 3);
-    CHECK(defaults.hom_algorithm == HomAlgorithm::optimised);
-    CHECK(defaults.parallel_hom_exactness);
-    CHECK(defaults.effective_hom_algorithm() == HomAlgorithm::optimised);
+    CHECK(defaults.hom_algorithm == HomAlgorithm::hom_exactness);
+    CHECK_FALSE(defaults.parallel_hom_exactness);
+    CHECK(defaults.effective_hom_algorithm() == HomAlgorithm::hom_exactness);
     CHECK(parse({"pruning", "input.scc", "--threads", "3"}).pruning_options.effective_hom_algorithm()
           == HomAlgorithm::hom_exactness);
-    CHECK(parse({"pruning", "input.scc", "--threads", "3", "--no-parallel-hom-exactness"})
+    CHECK(parse({"pruning", "input.scc", "--threads", "3", "--hom-algorithm", "optimised"})
+              .pruning_options.effective_hom_algorithm() == HomAlgorithm::optimised);
+    CHECK(parse({"pruning", "input.scc", "--threads", "1", "--hom-algorithm", "optimised", "--parallel-hom-exactness"})
               .pruning_options.effective_hom_algorithm() == HomAlgorithm::optimised);
     CHECK(parse({"pruning", "input.scc", "--threads", "3", "--hom-algorithm", "full-restriction"})
               .pruning_options.effective_hom_algorithm() == HomAlgorithm::full_restriction);
@@ -276,7 +278,7 @@ TEST_CASE("CLI stores epsilon with a historical delta spelling") {
     CHECK_FALSE(disabled.restrict_maps);
     CHECK_FALSE(disabled.i_target_reuse);
     CHECK_FALSE(disabled.q_direct);
-    CHECK(disabled.hom_algorithm == HomAlgorithm::optimised);
+    CHECK(disabled.hom_algorithm == HomAlgorithm::hom_exactness);
     for (const auto* removed : {"--dense-kernel-pivots", "--no-dense-kernel-pivots", "--fuse-i-preimage", "--no-fuse-i-preimage", "--defer-k-image-minimization",
                               "--no-defer-k-image-minimization", "--throttle-progress", "--no-throttle-progress"})
         CHECK_THROWS(parse({"pruning", "input.scc", removed}));

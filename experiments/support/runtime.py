@@ -1,7 +1,9 @@
 """Worker subprocess handling and time budgets shared by experiments."""
 from datetime import datetime, timezone
+import csv
 import hashlib
 import json
+import math
 import os
 import subprocess
 import tempfile
@@ -110,3 +112,40 @@ def remaining_budget(budget):
     return min(budget["deadline_unix"] - time.time(), budget["deadline_elapsed"] - elapsed_time())
 
 
+def parse_trace(path):
+    """Pair events by operation and call; retain unfinished timers after a kill."""
+    steps, metrics = {}, {}
+    with path.open() as stream:
+        for line in stream:
+            if not line.endswith("\n"):  # A killed process can leave a truncated last event.
+                continue
+            if line.startswith("RESULT "):
+                metrics.update(json.loads(line[7:]))
+            elif line.startswith("METRICS "):
+                metrics.update(json.loads(line[8:]))
+            elif line.startswith("STEP\t"):
+                _, event, operation, iteration, call, timestamp, seconds = line.strip().split("\t")
+                key = operation, int(call)
+                timestamp, seconds = float(timestamp), float(seconds)
+                if any(not math.isfinite(x) or x < 0 for x in (timestamp, seconds)):
+                    raise ValueError("Invalid trace duration")
+                if event == "start" and key not in steps:
+                    steps[key] = dict(operation=operation, **{"pass": int(iteration)}, call=int(call),
+                                      start_seconds=timestamp, end_seconds="", seconds="", completed=False)
+                elif event == "end" and key in steps and not steps[key]["completed"]:
+                    row = steps[key]
+                    if timestamp < row["start_seconds"] or int(iteration) != row["pass"]:
+                        raise ValueError("Inconsistent trace event")
+                    row.update(end_seconds=timestamp, seconds=seconds, completed=True)
+                else:
+                    raise ValueError(f"Unpaired or duplicate trace event: {line.strip()}")
+    return metrics, sorted(steps.values(), key=lambda row: row["start_seconds"])
+
+
+def write_csv(path, columns, rows):
+    temporary = path.with_suffix(".csv.tmp")
+    with temporary.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=columns, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+    temporary.replace(path)

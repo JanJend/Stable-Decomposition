@@ -1,13 +1,22 @@
 build/
+/build-*/
+.DS_Store
 .cmake
 .vscode
 .cache
 /explanations/*
+!/explanations/benchmark_optimizations.pdf
 !/explanations/benchmark_optimizations.tex
 !/explanations/composition_current_defaults.tex
 
 # Generated datasets, plots, benchmark reports, and scratch files.
-/experiments/data/
+/experiments/data/*
+!/experiments/data/generate_data.py
+!/experiments/data/generate_graphs.py
+!/experiments/data/generate_harvard_crops.py
+!/experiments/data/generate_hypoxic_subsamples.py
+!/experiments/data/plot_pointsets.py
+!/experiments/data/README.md
 /experiments/results/
 /results/
 /output/
@@ -32,3 +41,7 @@ __pycache__/
 
 # Keep the hand-checked pruning solutions available as regression fixtures.
 !/test_presentations/tests_with_solutions/*.scc
+
+.venv/
+# Local manuscript draft; not part of this software release.
+/6818ac2678953eadd3098e31/

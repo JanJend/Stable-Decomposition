@@ -14,6 +14,7 @@ from support import DATA, HERE, ROOT, input_lock
 from support.paper_benchmarks import PAPER_PROTOCOL, column_storage, execute
 from support.paper_tables import CUMULATIVE_CONFIGS, CUMULATIVE_LABELS, aggregate, latex, reference_variant, write_reports
 from support.runtime import digest
+from support.build import ensure_executable
 from support.scaling import presentation_info
 
 PROTOCOL = PAPER_PROTOCOL
@@ -93,6 +94,7 @@ def main():
             or args.threads < 2 or args.repeats < 1):
         parser.error("Require valid epsilon/resources, at least two Parallelise workers, and positive repeats")
     directory, worker = args.output_dir.resolve(), args.worker.resolve()
+    worker = ensure_executable(worker)
     with input_lock(args.manifest.parent):
         with args.manifest.open() as stream:
             sample = next(row for row in csv.DictReader(stream) if row["dataset"] == args.dataset)
@@ -107,7 +109,7 @@ def main():
                       timeout=args.timeout, memory_mb=args.memory_limit_mb, threads=args.threads, repeats=args.repeats,
                       lopper=str(worker), lopper_sha256=digest(worker), input_sha256=digest(scc), phases=phases(),
                       fixed_settings=dict(i_pre_int=True, k_batch=True, k_filter=True, i_reduce_batch=True,
-                                          budget_scale=True, k_selection="auto", hom_algorithm="optimised",
+                                          budget_scale=True, k_selection="auto", hom_algorithm="optimised", parallel_hom_exactness=False,
                                           nilpotent_sample_rounds=0, e0_broad_orbit_rounds=0, orbit_scale=False))
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "logs").mkdir(exist_ok=True)

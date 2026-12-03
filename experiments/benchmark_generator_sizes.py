@@ -12,10 +12,10 @@ import shutil
 import subprocess
 import time
 
-from benchmark_torus_runtime import parse_trace, write_csv
 from support import DATA, HERE, ROOT, input_lock
 from support.inputs import FAMILIES, select_inputs, inspect_input
-from support.runtime import digest, elapsed_time, measure
+from support.runtime import digest, elapsed_time, measure, parse_trace, write_csv
+from support.build import ensure_executable
 from support.scaling import presentation_info
 
 POINT_COUNTS = [20 * 2**power for power in range(7)]
@@ -193,11 +193,10 @@ def prepare_inputs(args, run, generator):
             size = case['presentation_size']
             reference = {key: value for key, value in case.items() if key.startswith('reference_')}
             if model == 'connected-graph':
-                from investigate_cluster_structure import controls, add_graph_parameters, read, write, statistics
+                from data.generate_graphs import connected_graph, add_graph_parameters, read, write, statistics
                 graph_seed = args.graph_seed + int(case['reference_points'])
                 cluster = read(Path(case['reference_input']))
-                graph = next(data for name, data in controls(cluster, cluster, graph_seed)
-                             if name == 'cluster_rewired_connected')
+                graph = connected_graph(cluster, graph_seed)
                 # Archive the paired 2D graph even when measuring only the lift.
                 write(run / 'inputs' / f'graph_base_{case["reference_points"]}.scc', graph)
             for dimension in args.parameters:
@@ -260,7 +259,7 @@ def main(argv=None):
     parser.add_argument('--timeout', type=float, default=3600)
     parser.add_argument('--timeout-clock', choices=('awake', 'elapsed'), default='awake')
     parser.add_argument('--memory-limit-mb', type=float, default=12288)
-    parser.add_argument('--generator', type=Path, default=ROOT.parent / 'Persistence-Algebra/build/random_module')
+    parser.add_argument('--generator', type=Path, default=ROOT / 'build/random_module')
     parser.add_argument('--worker', type=Path, default=ROOT / 'build/pruning_random_runtime')
     parser.add_argument('--output-dir', type=Path, default=HERE / 'results/generator_sizes')
     args = parser.parse_args(argv)
@@ -276,8 +275,12 @@ def main(argv=None):
     if args.presentation_sizes is not None and (any(n < 2 for n in args.presentation_sizes)
                                                or any(model not in RANDOM_MODELS for model in args.models)):
         parser.error('--presentation-sizes requires only random-presentation models and sizes >= 2')
-    if not args.worker.is_file():
-        parser.error(f'Build the pruning trace worker first: {args.worker}')
+    try:
+        args.worker = ensure_executable(args.worker)
+        if not args.input and any(model in RANDOM_MODELS for model in args.models):
+            args.generator = ensure_executable(args.generator)
+    except (OSError, subprocess.CalledProcessError) as error:
+        parser.error(str(error))
     help_text = subprocess.run([str(args.worker), '--help'], check=True, capture_output=True, text=True, timeout=10).stdout
     torus_worker = 'Generator size trace v1' in help_text
     if not torus_worker and 'Random generator trace' not in help_text:
@@ -286,8 +289,6 @@ def main(argv=None):
         parser.error('--fast-i requires --worker build/pruning_torus_runtime')
     if torus_worker and not args.input and any(m not in FAMILIES for m in args.models) and 3 in args.parameters:
         parser.error('Use pruning_random_runtime for three-parameter inputs')
-    if not args.input and any(model in RANDOM_MODELS for model in args.models) and not args.generator.is_file():
-        parser.error(f'Build the random presentation generator first: {args.generator}')
     directory = args.output_dir.resolve()
     run = directory / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ')
     with nullcontext() if args.input or args.presentation_sizes else input_lock(args.manifest.parent):

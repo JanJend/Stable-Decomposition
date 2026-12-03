@@ -5,13 +5,17 @@ pruning optimizations, options, defaults, budgets, or their implementation chang
 This is the user's standing requirement, including changes in the sibling
 Persistence-Algebra library that affect pruning.
 
-- Give every optimization or independent policy its own numbered section and
-  table-of-contents entry, including disabled, automatic, and unconditional steps.
-  An inventory-table row alone is insufficient. Keep related numeric tuning
-  parameters in the section for their policy.
-- State the current default and whether the step actually runs, its CLI/build
-  controls, algorithm, costs, interactions, implementation locations, and why it
-  preserves the result (or a reference to the relevant proof).
+- Follow the publication review requested on 3 December 2026: organize the PDF
+  around substantive algorithms and explain their correctness alongside them.
+  Consolidate supporting techniques with the algorithms they serve. Do not give
+  trivial storage, logging, switch-precedence or process-management details their
+  own sections; CLI reference and experiment operations belong in the READMEs.
+  This replaces the earlier requirement for a separate section per policy.
+- Explain each substantive algorithm's purpose, current default and whether it
+  actually runs, costs, important interactions, and why it preserves the result.
+  Keep the controls needed to understand those algorithms in the PDF, without
+  duplicating the full command-line reference. Keep the implementation map in
+  the README and point readers there from the guide.
 - Keep the current-default overview and shared `composition_current_defaults.tex`
   synchronized with `PruningOptions`, `CompositionGeneratorOptions`, CLI precedence,
   and the actual loop conditions. Distinguish an enabled flag from a zero budget.

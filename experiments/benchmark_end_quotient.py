@@ -19,6 +19,7 @@ from support.generator_options import add_generator_arguments, generator_setting
 from support.paper_tables import latex
 from support import DATA, HERE, ROOT, RUNTIME_SIZES, input_lock, select_samples
 from support.runtime import digest
+from support.build import ensure_executable
 from support.scaling import presentation_info
 
 METHODS = ("explicit", "end-d-0")
@@ -80,9 +81,6 @@ def run_methods(args, parser):
             or not math.isfinite(args.memory_limit_mb) or args.memory_limit_mb < 0):
         parser.error("Sizes/repeats/deadlines must be positive; percentages/memory must be finite and nonnegative")
     args.worker, args.manifest = args.worker.resolve(), args.manifest.resolve()
-    if not args.worker.is_file():
-        parser.error("Configure with cmake -S . -B build/local-release, then build with "
-                     "cmake --build build/local-release --target end_quotient_benchmark -j 2")
     help_text = subprocess.run([str(args.worker), "--help"], check=True, capture_output=True, text=True, timeout=10).stdout
     if "quotient_methods=explicit,end-d-0 hom_algorithm=optimised" not in help_text:
         parser.error("Rebuild end_quotient_benchmark: expected explicit and new A-1/2 quotient methods")
@@ -353,8 +351,15 @@ def render_reports(args):
     matplotlib.use('Agg')
     import matplotlib.pyplot as plt
     families = list(dict.fromkeys(row['family'] for row in rows))
-    figure, axes = plt.subplots(1, len(families), squeeze=False, figsize=(5*len(families), 4), layout='constrained')
-    metrics = columns[:2] if methods else columns
+    epsilon_curve = (not methods and columns == list(SPACE_COLUMNS) and args.x_axis == 'epsilon'
+                     and all(len({row['dataset'] for row in rows if row['family'] == family}) == 1
+                             for family in families))
+    figure, axes = plt.subplots(1, len(families), squeeze=False,
+                               figsize=(11, 3.06) if epsilon_curve and len(families) == 3 else (5*len(families), 4),
+                               layout=None if epsilon_curve else 'constrained')
+    metrics = SPACE_COLUMNS[1:] if epsilon_curve else columns[:2] if methods else columns
+    curve_labels = {'End_2epsilon_dimension': r'$\dim E_{2\varepsilon}$', 'quotient_dimension': r'$\dim Q$'}
+    curve_titles = {'torus_gauss': 'Noisy Torus', 'gauss_clust': 'Noisy Clusters', 'immuno': 'Immune Cells'}
     for axis, family in zip(axes[0], families):
         selected = [row for row in rows if row['family'] == family]
         grouping = 'epsilon_percent' if args.x_axis == 'size' else 'dataset'
@@ -366,11 +371,24 @@ def render_reports(args):
                 x = [float(row[xkey]) for row in values]
                 y = [float(row[column]) if row.get(column) and
                      (row.get('dimensions_match') == 'yes' if methods else row['status'] == 'ok') else math.nan for row in values]
-                axis.plot(x, y, marker='o', label=f'{column} ({group})')
+                axis.plot(x, y, marker=None if epsilon_curve else 'o',
+                          linestyle='--' if epsilon_curve and column == 'quotient_dimension' else '-',
+                          label=curve_labels[column] if epsilon_curve else f'{column} ({group})')
         axis.set(title=FAMILIES.get(family, (family,))[0], xlabel='Points' if args.x_axis == 'size' else 'Epsilon (%)',
                  ylabel='Seconds' if methods else 'Dimension / map count')
-        axis.legend(fontsize=7)
+        if epsilon_curve:
+            axis.set(title=fr"{curve_titles.get(family, FAMILIES.get(family, (family,))[0])} $H_{selected[0]['homology']}$",
+                     xlabel=r'$\varepsilon$ (%)', ylabel='')
+            axis.spines[['top', 'right']].set_visible(False)
+            axis.ticklabel_format(axis='y', style='plain', useOffset=False)
+            if len(x) > 1:
+                axis.set_xlim(min(x), max(x))
+        else:
+            axis.legend(fontsize=7)
         axis.set_ylim(bottom=0)
+    if epsilon_curve:
+        axes[0, len(families)//2].legend(loc='upper right', frameon=False)
+        figure.tight_layout()
     for suffix in ('png', 'svg', 'pdf'):
         figure.savefig(args.output_dir / f'results.{suffix}', dpi=180)
     plt.close(figure)
@@ -425,11 +443,13 @@ def main(argv=None):
             args.output = 'graph'
         render_reports(args)
         return 0
-    args.worker = (args.worker or ROOT / 'build/local-release' /
+    args.worker = (args.worker or ROOT / 'build' /
                    ('end_quotient_benchmark' if args.measure == 'methods' else 'hom_reduction_benchmark')).resolve()
     args.manifest = args.manifest.resolve()
-    if not args.worker.is_file():
-        parser.error(f'Build the worker first: {args.worker}')
+    try:
+        args.worker = ensure_executable(args.worker)
+    except (OSError, subprocess.CalledProcessError) as error:
+        parser.error(str(error))
     code = run_methods(args, parser) if args.measure == 'methods' else run_spaces(args, parser)
     if (args.output_dir / 'results.csv').is_file():
         render_reports(args)

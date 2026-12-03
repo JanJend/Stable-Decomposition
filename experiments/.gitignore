@@ -1,7 +1,13 @@
 __pycache__/
 
-# Shared inputs are versioned; pictures can be regenerated from the manifest.
-/data/
+# Keep data preparation tools; generated inputs and pictures stay ignored.
+/data/*
+!/data/generate_data.py
+!/data/generate_graphs.py
+!/data/generate_harvard_crops.py
+!/data/generate_hypoxic_subsamples.py
+!/data/plot_pointsets.py
+!/data/README.md
 
 
 # Generated benchmark results and recorded runs.

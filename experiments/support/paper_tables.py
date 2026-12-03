@@ -125,8 +125,13 @@ def average_seeds(summaries, seed_counts):
     return result
 
 
-def write_reports(observations, directory, kind, *, seed_counts=None, generator_configs=None, cumulative=False):
+def write_reports(observations, directory, kind, *, seed_counts=None, generator_configs=None, cumulative=False,
+                  serial_jobs=None):
     if not observations:
+        return
+    if kind == "runtime" and observations[0]["variant"] == "production":
+        from .immune_runtime import write_reports as runtime_reports
+        runtime_reports(observations, directory)
         return
     groups = {}
     for row in observations:
@@ -192,13 +197,17 @@ def write_reports(observations, directory, kind, *, seed_counts=None, generator_
         write_latex(directory / "step_speedups.tex", step_speedups, kind, percentages=True,
                     cumulative=True, incremental=True)
         write_csv(directory / "step_factors.csv", step_factors)
-        write_impact_table(directory / "optimization_step_impact_table.tex", step_factors)
+        write_impact_table(directory / "optimization_step_impact_table.tex", step_factors, serial_jobs=serial_jobs)
 
 
-def write_impact_table(path, rows):
+def write_impact_table(path, rows, *, serial_jobs=None):
     """The paper's nine columns, with each factor computed before rounding."""
+    caption = "Incremental speedup from adding each optimization. Each column retains all preceding steps, except that the final step disables IFast and enables global parallelism."
+    if serial_jobs is not None:
+        caption += (f" Serial configurations were timed with up to {serial_jobs} concurrent single-worker cases; "
+                    "parallel configurations were timed one case at a time.")
     lines = [r"% Requires booktabs, xcolor and float.", r"\begin{table}[H]", r"\centering",
-             r"\caption{Incremental speedup from adding each optimization. Each column retains all preceding steps, except that the final step disables IFast and enables global parallelism.}",
+             r"\caption{" + caption + "}",
              r"\label{tab:optimization-step-impact}", r"\begingroup\small",
              r"\setlength{\tabcolsep}{3pt}\renewcommand{\arraystretch}{1.3}",
              r"\begin{tabular}{@{}rrrrrrrrrr@{}}\toprule",

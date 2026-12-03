@@ -15,6 +15,8 @@ endif()
 # Keep storage consistent in the CLI, tests, and embedded AIDA sources.
 option(GRLINA_USE_COMPACT_COLUMNS "Use compact columns instead of std::vector columns" ON)
 add_compile_definitions(GRLINA_USE_COMPACT_COLUMNS=$<BOOL:${GRLINA_USE_COMPACT_COLUMNS}>)
+option(PRUNING_LARGE_DATASETS "Stream relation reductions and bound composition caches for large datasets" OFF)
+add_compile_definitions(GRLINA_LARGE_DATASETS=$<BOOL:${PRUNING_LARGE_DATASETS}>)
 
 # Set details for release and debug mode. Use release by default.
 if(NOT CMAKE_BUILD_TYPE)
@@ -45,31 +47,39 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.30)
 endif()
 find_package(Boost REQUIRED COMPONENTS timer graph)
 
+include(cmake/Dependencies.cmake)
+
 # CLI11 is required independently of the optional AIDA integration.
-set(AIDA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../AIDA" CACHE PATH "AIDA checkout")
-find_path(CLI11_INCLUDE_DIR NAMES CLI11.hpp CLI/CLI.hpp HINTS "${AIDA_DIR}/include" REQUIRED)
-option(PRUNING_WITH_AIDA "Use AIDA when available; OFF opts out" ON)
+option(PRUNING_WITH_AIDA "Build AIDA decomposition support (fetch sources if missing)" ON)
+lopper_dependency(PERSISTENCE_ALGEBRA_DIR Persistence-Algebra
+    https://github.com/JanJend/Persistence-Algebra.git 95be2c8ab00b1451b2cd2b89cf38fe219b2abe74
+    include/grlina/graded_linalg.hpp)
+include_directories(SYSTEM "${PERSISTENCE_ALGEBRA_DIR}/include")
+if(PRUNING_WITH_AIDA)
+    lopper_dependency(AIDA_DIR AIDA
+        https://github.com/JanJend/AIDA.git 4943c91db5631bd1a069f0b19f67d0afacb9d51d
+        include/aida_interface.hpp)
+endif()
+find_path(CLI11_INCLUDE_DIR NAMES CLI11.hpp CLI/CLI.hpp
+    HINTS "${AIDA_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/../AIDA/include")
+if(NOT CLI11_INCLUDE_DIR)
+    lopper_dependency(CLI11_DIR CLI11
+        https://github.com/CLIUtils/CLI11.git 6c7b07a878ad834957b98d0f9ce1dbe0cb204fc9
+        include/CLI/CLI.hpp)
+    set(CLI11_INCLUDE_DIR "${CLI11_DIR}/include")
+endif()
 set(PRUNING_AIDA_ENABLED OFF)
 if(NOT PRUNING_WITH_AIDA)
     message(STATUS "AIDA support: disabled by PRUNING_WITH_AIDA=OFF")
-elseif(EXISTS "${AIDA_DIR}/CMakeLists.txt" AND EXISTS "${AIDA_DIR}/include/aida_interface.hpp")
+else()
     set(PRUNING_AIDA_ENABLED ON)
     message(STATUS "AIDA support: enabled (${AIDA_DIR})")
     set(AIDA_PARAMETER_COUNT ${PRUNING_PARAMETER_COUNT})
     add_subdirectory("${AIDA_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/aida" EXCLUDE_FROM_ALL)
-else()
-    message(STATUS "AIDA support: unavailable (no AIDA checkout at ${AIDA_DIR})")
 endif()
 
 # Include directories
 include_directories(${CMAKE_SOURCE_DIR}/include)
-# Persistence-Algebra is resolved as a sibling checkout, the same way AIDA does it,
-# so all repos share one working copy instead of a separate nested submodule.
-set(PERSISTENCE_ALGEBRA_DIR "${CMAKE_SOURCE_DIR}/../Persistence-Algebra" CACHE PATH "Path to Persistence-Algebra directory")
-if(NOT EXISTS "${PERSISTENCE_ALGEBRA_DIR}/include/grlina/graded_linalg.hpp")
-    message(FATAL_ERROR "Persistence-Algebra not found at ${PERSISTENCE_ALGEBRA_DIR}. "
-                        "Clone it next to this repository or set PERSISTENCE_ALGEBRA_DIR.")
-endif()
 # suppress warnings for system includes
 include_directories(SYSTEM ${Boost_INCLUDE_DIRS} ${PERSISTENCE_ALGEBRA_DIR}/include)
 
@@ -96,6 +106,7 @@ target_link_libraries(stable_pruning PUBLIC ${Boost_LIBRARIES} Threads::Threads)
 target_include_directories(stable_pruning SYSTEM PRIVATE "${CLI11_INCLUDE_DIR}")
 target_compile_definitions(stable_pruning PRIVATE PRUNING_VERSION="${PROJECT_VERSION}")
 target_compile_definitions(stable_pruning PUBLIC GRLINA_USE_COMPACT_COLUMNS=$<BOOL:${GRLINA_USE_COMPACT_COLUMNS}>)
+target_compile_definitions(stable_pruning PUBLIC GRLINA_LARGE_DATASETS=$<BOOL:${PRUNING_LARGE_DATASETS}>)
 add_library(pruning_cli STATIC src/cli.cpp)
 target_compile_definitions(pruning_cli PUBLIC PRUNING_PARAMETER_COUNT=${PRUNING_PARAMETER_COUNT})
 target_link_libraries(pruning_cli PUBLIC stable_pruning)
@@ -107,20 +118,10 @@ if(PRUNING_AIDA_ENABLED)
     target_link_libraries(pruning_cli PRIVATE aida_static)
     target_include_directories(pruning_cli BEFORE PRIVATE "${AIDA_DIR}/include" "${AIDA_DIR}/src")
     target_compile_definitions(pruning_cli PUBLIC PRUNING_WITH_AIDA=1)
-
-    # Explicit target: experiments are never part of the default build or CTest.
-    add_executable(pruning_experiment EXCLUDE_FROM_ALL experiments/support/runtime.cpp)
-    target_link_libraries(pruning_experiment PRIVATE stable_pruning aida_static)
-    target_include_directories(pruning_experiment BEFORE PRIVATE "${AIDA_DIR}/include" "${AIDA_DIR}/src")
 endif()
 add_executable(lopper main.cpp)
 set_target_properties(lopper PROPERTIES DEBUG_POSTFIX ${CMAKE_DEBUG_POSTFIX})
 target_link_libraries(lopper PRIVATE pruning_cli)
-
-# Archived mask-protocol worker, retained only for historical replays.
-# Current named-switch benchmarks run lopper directly.
-add_executable(pruning_optimization_worker EXCLUDE_FROM_ALL experiments/support/optimization_runtime.cpp)
-target_link_libraries(pruning_optimization_worker PRIVATE stable_pruning)
 
 # Torus runtime trace through the same pruning entry point as the CLI.
 add_executable(pruning_torus_runtime EXCLUDE_FROM_ALL experiments/support/torus_runtime.cpp)
@@ -128,6 +129,9 @@ target_link_libraries(pruning_torus_runtime PRIVATE stable_pruning)
 
 add_executable(pruning_random_runtime EXCLUDE_FROM_ALL experiments/support/random_generator_runtime.cpp)
 target_link_libraries(pruning_random_runtime PRIVATE stable_pruning)
+
+add_executable(random_module EXCLUDE_FROM_ALL "${PERSISTENCE_ALGEBRA_DIR}/random_module.cpp")
+target_link_libraries(random_module PRIVATE stable_pruning)
 
 # Render input Hilbert functions without pruning or materializing the full induced grid.
 add_executable(experiment_hilbert EXCLUDE_FROM_ALL experiments/support/plot_input.cpp)
@@ -151,6 +155,9 @@ target_link_libraries(end_quotient_benchmark PRIVATE stable_pruning)
 # Tests (optional)
 include(CTest)
 if(BUILD_TESTING)
+    add_test(NAME dependency_fetch COMMAND ${CMAKE_COMMAND}
+        -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR}
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/functional/dependency_fetch.cmake)
     add_test(NAME pruning_aida_configuration COMMAND ${CMAKE_COMMAND}
         -DSOURCE=${CMAKE_CURRENT_SOURCE_DIR} -DAIDA=${AIDA_DIR} -DCLI11=${CLI11_INCLUDE_DIR}
         -DALGEBRA=${PERSISTENCE_ALGEBRA_DIR}

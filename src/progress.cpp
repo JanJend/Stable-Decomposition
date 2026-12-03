@@ -45,7 +45,8 @@ void print_module_pruning_profile(std::ostream& out, const PruningProfile& profi
       << " update_i_target=" << int(options.i_fast)
       << " parallel_i=" << int(options.parallel_i_enabled())
       << " parallel_k=" << int(options.parallel_k_enabled())
-      << " filter_k_images=" << int(options.k_filter) << '\n'
+      << " filter_k_images=" << int(options.k_filter)
+      << " large_datasets=" << int(graded_linalg::large_dataset_reductions) << '\n'
       << "I iterations: " << profile.i_iterations << "; K iterations: " << profile.k_iterations << '\n'
       << (!options.thm32 ? "Initial full Hom basis: " : "Initial Hom quotient: ") << profile.original_maps
       << "; I maps: " << profile.i_maps << "; K maps: " << profile.k_maps << '\n';

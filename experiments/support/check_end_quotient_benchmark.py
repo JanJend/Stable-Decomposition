@@ -7,6 +7,7 @@ import sys
 import tempfile
 
 from . import DATA, HERE, ROOT
+from .build import ensure_executable
 
 
 def main():
@@ -17,7 +18,7 @@ def main():
     assert [(row["dataset"], row["n_points"]) for row in selected] == [
         ("torus_gauss_640_1", "640"), ("T_E_ROI_40_locations_CD8", "640"),
         ("torus_gauss_1280_1", "1280"), ("T_A_ROI_36_locations_CD8", "1281")]
-    worker = ROOT / "build/local-release/end_quotient_benchmark"
+    worker = ensure_executable(ROOT / "build/end_quotient_benchmark")
     with tempfile.TemporaryDirectory(prefix="end-quotient-comparison-") as name:
         temporary = Path(name)
         free = temporary / "free.scc"

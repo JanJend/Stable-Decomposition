@@ -1,0 +1,60 @@
+name: Build and test
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            aida: "ON"
+            large: "OFF"
+          - os: ubuntu-24.04
+            aida: "OFF"
+            large: "OFF"
+          - os: macos-14
+            aida: "ON"
+            large: "OFF"
+          - os: ubuntu-24.04
+            aida: "ON"
+            large: "ON"
+    runs-on: ${{ matrix.os }}
+    env:
+      MPLBACKEND: Agg
+      MPLCONFIGDIR: ${{ runner.temp }}/matplotlib
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: experiments/requirements.txt
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cmake libboost-timer-dev libboost-graph-dev doctest-dev
+      - name: Install macOS build dependencies
+        if: runner.os == 'macOS'
+        run: brew install cmake boost doctest
+      - run: python -m pip install -r experiments/requirements.txt
+      # No sibling checkouts: this deliberately tests the pinned downloads.
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DPRUNING_WITH_AIDA=${{ matrix.aida }} -DPRUNING_LARGE_DATASETS=${{ matrix.large }}
+      - run: cmake --build build --parallel 2
+      - run: ctest --test-dir build --output-on-failure
+      - name: Build experiment workers
+        run: cmake --build build --target pruning_random_runtime pruning_torus_runtime hom_reduction_benchmark end_quotient_benchmark random_module experiment_hilbert --parallel 2
+      - name: Check experiments on small inputs
+        run: |
+          python -B -m experiments.support.check_build
+          python -B -m experiments.support.check_data
+          python -B -m experiments.support.check_harvard_crops
+          python -B -m experiments.support.check_hypoxic_subsamples
+          python -B -m experiments.support.check_generator_sizes
+          python -B -m experiments.support.check_generator_size_plot
+          python -B -m experiments.support.check_consolidated_experiments
+          python -B -m experiments.support.check_end_quotient_benchmark
+          python -B -m experiments.support.check_paper_benchmarks
+      - name: Check non-interval pruning
+        if: matrix.aida == 'ON'
+        run: python -B -m experiments.support.check_noninterval_pruning

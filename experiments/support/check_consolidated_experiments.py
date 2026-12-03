@@ -24,10 +24,10 @@ def run(script, *arguments):
 
 def main():
     sys.path.insert(0, str(HERE))
-    from support.inputs import FAMILIES, select_inputs
+    from support.inputs import FAMILIES, prepared_rows, select_inputs
     from support.paper_benchmarks import main as runtime
     from benchmark_generator_sizes import MODELS, input_metadata
-    from investigate_cluster_structure import read, statistics
+    from ..data.generate_graphs import read, statistics
 
     with tempfile.TemporaryDirectory(prefix='consolidated-experiments-') as name:
         temporary = Path(name)
@@ -42,6 +42,11 @@ def main():
         for dataset, size in [('LargeHypoxicRegion', 15724), ('LargeHypoxicRegion2', 21124), ('other_immune_size', 5120)]:
             samples.append(dict(samples[-1], dataset=dataset, target_points=size, n_points=size))
         manifest = temporary / 'manifest.csv'
+        optional = dict(samples[-1], dataset='external', scc='missing.scc', distribution='external')
+        assert prepared_rows([samples[0], optional], manifest) == [samples[0]]
+        # A missing bundled fixture must reach validation, not silently disappear.
+        assert prepared_rows([dict(optional, distribution='bundled')], manifest)
+        assert prepared_rows([dict(optional, scc=str(fixture))], manifest)
         with manifest.open('w', newline='') as stream:
             writer = csv.DictWriter(stream, fieldnames=list(samples[0]))
             writer.writeheader(); writer.writerows(samples)

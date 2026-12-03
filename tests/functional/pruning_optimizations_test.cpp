@@ -465,6 +465,46 @@ void check_adaptive_restriction_grades() {
     }
 }
 
+void check_large_dataset_normal_forms() {
+    // More than 32 distinct grades exercises bounded-cache eviction and concurrent readers.
+    gl::vec<gl::r2degree> degrees;
+    for (int i = 0; i < 64; ++i) degrees.push_back({double(i % 8), double(i / 8)});
+    sd::Mat source(0, 64, {}, {}, degrees);
+    sd::Mat target(4, 3, {{0}, {1}, {0,1,2}, {0}},
+                   {{2,1}, {1,2}, {4,4}, {5,5}}, {{0,0}, {0,0}, {0,0}});
+    const auto reducers = gl::prepare_target_relation_reducers(target, degrees);
+    std::vector<sd::Mat> maps;
+    std::vector<gl::vec<std::ptrdiff_t>> expected;
+    gl::CompositionCoefficientBasis span;
+    std::vector<std::size_t> indices;
+    std::mt19937 random(9342);
+    for (int m = 0; m < 65; ++m) {
+        gl::array<int> columns(64);
+        for (auto& column : columns)
+            for (int r = 0; r < 3; ++r) if (random() % 3 == 0) column.push_back(r);
+        maps.emplace_back(64, 3, columns, degrees, target.row_degrees);
+        auto normal = maps.back();
+        gl::normalize_map_modulo_target_relations(normal, reducers);
+        gl::vec<std::ptrdiff_t> entries;
+        for (int c = 0; c < 64; ++c)
+            for (auto r : normal.column(c)) entries.push_back(c * 3 + r);
+        expected.push_back(entries);
+        if (span.insert({entries.begin(), entries.end()})) indices.push_back(m);
+    }
+    for (int threads : {1, 4}) {
+        const gl::MapCoefficientContext<sd::Mat> context(source, target, threads);
+        gl::parallel_for(maps.size(), threads, [&](std::size_t m) {
+            gl::vec<std::ptrdiff_t> entries;
+            for (int c = 0; c < 64; ++c)
+                for (auto r : maps[m].column(c)) entries.push_back(c * 3 + r);
+            require(context.normal(entries) == expected[m], "Bounded relation cache changed a normal form");
+        });
+        const auto actual = gl::independent_matrix_family_indices_modulo_target_relations<sd::Mat>(
+            maps.size(), [&](std::size_t m) { return maps[m]; }, target, degrees, threads);
+        require(actual == indices, "Streaming batches changed the selected basis indices");
+    }
+}
+
 void check_coefficient_families_and_batches() {
     // Duplicates and F2 cancellations straddle several 32-map batch boundaries.
     auto parent = std::make_shared<const sd::Module>(sd::Mat(0, 3, {}, {}, {{0,0}, {1,0}, {0,1}}));
@@ -1015,6 +1055,7 @@ void check_default_composition_scaling() {
 
 int main(int argc, char** argv) {
     try {
+        check_large_dataset_normal_forms();
         check_default_composition_scaling();
         check_four_composition_controls();
         check_parallel_preparation();

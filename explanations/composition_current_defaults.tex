@@ -1,22 +1,19 @@
-% Shared current production setup. Historical files in archive retain their own setup.
-\textbf{Current defaults.} Thm32, QDirect, ProjSolve, IPreInt, Nilpotent,
-E0Orbit and Restrict are on. IFast is off. Parallelise has one worker and is
-therefore effectively off. Hom uses Algorithm B, so QDirect, which acts only
-with A-1/2, does not run; ParallelHomB is off. Restrict applies to I and initially K; K's default
-\texttt{auto} policy can stop K selection for the rest of a call.
+% Shared summary of current production settings; detailed controls are in the README.
+\textbf{Current defaults.} Thm32, QDirect, ProjSolve, IPreInt, ITargetReuse,
+Nilpotent, E0Orbit and Restrict are enabled. Hom uses Algorithm B, so the
+A-1/2-only QDirect shortcut is dormant. IFast is off and the worker budget is one.
+K selection starts enabled and may stop under its default \texttt{auto} policy.
 
-ITargetReuse, KBatch, KFilter, IReduceBatch and BudgetScale are on. KFilter
-supersedes KBatch's 16-image schedule with a threshold of 256 newly retained
-columns. NilpotentSample and E0BroadOrbit have zero rounds and do not run;
-OrbitScale is off. CompactColumns is on at build time. PivotIndex,
-EchelonBacksub, TriangularCokernel, KernelPivotArray, ExactnessGeneratorBases,
-RelationTree, BatchedNormalForms, KDeferReduce, LazyMaps, RestrictBatch,
-QCoordReuse, SupportProducts and ProgressThrottle have no independent runtime switches. Conditional helpers
-run only when their owning operation needs them.
-
-Composition stages require the master gate, their own gates and positive work
-budgets. The nilpotent group gates only Nilpotent and NilpotentSample.
-E0Orbit is independent of it. Positive optional round counts enable the
-corresponding stage; later stage switches or round counts win, with zero
-work budgets always disabling a search. The benchmark fixes optional rounds
-at zero. The All-optimizations shortcut has separate documented precedence.
+KFilter, KBatch, IReduceBatch and BudgetScale are on; KFilter's 256-retained-column
+threshold takes precedence over KBatch's 16-image schedule. Sampled nilpotent
+products and broad orbit searches have zero rounds and do not run. OrbitScale
+and optional parallel Hom-solver substitution are off. Composition searches
+require their group/stage controls and positive work budgets. Compact sparse
+columns are enabled at build time. Direct builds default to cached relation
+reductions. The production runtime benchmark selects the LargeDatasets build
+automatically if any selected pointset has at least 20000 points; its smaller
+selections retain cached reductions unless overridden. The large build streams
+batched normal forms and limits composition relation caches to 32 grades each,
+trading repeated reductions for less cached data. Current pruning keeps map
+families as coefficient columns and constructs their temporary lifts on demand
+in both build variants.

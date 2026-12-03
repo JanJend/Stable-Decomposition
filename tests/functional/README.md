@@ -95,4 +95,4 @@ unless an underlying library assertion or abort terminates the process.
 The `pruning_cli_outputs` CTest exercises SCC round trips, PNG output, CLI help
 and option errors, and (when enabled) direct AIDA decomposition and comparison.
 It covers two free summands and the zero module, writing fixtures under the
-build directory. Build the `pruning` target before running this test.
+build directory. Build the `lopper` target before running this test.

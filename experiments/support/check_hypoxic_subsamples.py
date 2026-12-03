@@ -2,22 +2,24 @@
 import json
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
 import numpy as np
 
-from . import HERE, ROOT
+from . import ROOT
 
 
 def main():
-    sys.path.insert(0, str(HERE))
-    from generate_hypoxic_subsamples import compare_grids, nested_indices
+    from ..data.generate_hypoxic_subsamples import compare_grids, nested_indices
     selections = nested_indices(100, [20, 40], 42)
     assert set(selections[20]) < set(selections[40])
     assert all(len(indices) == n and len(set(indices)) == n for n, indices in selections.items())
     assert np.array_equal(selections[40], nested_indices(100, [20, 40], 42)[40])
     assert not np.array_equal(selections[40], nested_indices(100, [20, 40], 43)[40])
+    sizes = [20, 41, 80, 160, 320, 640, 1281, 2552, 5120, 10240, 21124]
+    region2 = nested_indices(21124, sizes, 42)
+    assert np.array_equal(region2[21124], np.arange(21124))
+    assert all(set(region2[a]) < set(region2[b]) for a, b in zip(sizes, sizes[1:]))
     try:
         nested_indices(10, [20], 42)
     except ValueError:

@@ -108,9 +108,10 @@ ProgramOptions parse_arguments(int argc, char** argv, int parameters) {
         ->check(CLI::Range(128, 2048));
     app.add_flag("--no-output", opts.no_output, "Skip the pruned SCC (optional images/comparison are still saved)");
     app.add_option("--memory-limit-mb", opts.memory_limit_mb,
-                   "Sample peak RSS and stop above this many MiB (0 disables the limit)")
+                   "Sample peak memory and stop above this many MiB (macOS: footprint including compressed memory; otherwise RSS; 0 disables the limit)")
         ->check(CLI::Range(0.0, 1e9));
-    app.footer(std::string("Column storage: ") + stable_decomposition::column_storage + "\n"
+    app.footer(std::string("Column storage: ") + stable_decomposition::column_storage + "\n" +
+               "Relation reducers: " + (graded_linalg::large_dataset_reductions ? "streamed/bounded" : "cached") + "\n" +
                "Options may appear before or after the input; --option=value is supported.\n"
                "Example: lopper input.scc -e 0.05 --hilbert --aida -o results/pruned.scc");
     try {

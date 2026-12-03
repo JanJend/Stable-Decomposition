@@ -1,7 +1,7 @@
 # lopper
 
 lopper computes the pruning of multiparameter persistence modules in any number
-of parameters, as defined by Håvard Bakke Bjerkevik in
+of parameters, as defined in
 [*Stabilizing decomposition of multiparameter persistence modules*](https://arxiv.org/abs/2305.15550).
 
 The program is written in C++ and takes a presentation or projective resolution

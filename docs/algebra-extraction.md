@@ -2,11 +2,11 @@
 
 ## Layout
 
-`main.cpp` remains the executable entry point at the repository root. This is a
-conventional small-project layout, not a C++ requirement. All reusable compiled
-implementation now lives in `src/`; public declarations remain in `include/`.
+`main.cpp` is the command-line entry point. Compiled implementations live in
+`src/`, with declarations and template implementations in `include/`.
 
-- `src/pruning.cpp`: only pruning-pair iterations and pruning entry points.
+- `include/module_pruning.hpp`: module-based pruning and I/K iterations.
+- `src/pruning.cpp`: compiled two-parameter entry points and the original matrix implementation.
 - `src/epsilon.cpp` / `include/epsilon.hpp`: the parameter-selection heuristic.
 - `src/utils.cpp` / `include/utils.hpp`: command-line parsing and output filenames.
 - `src/progress.cpp` / `include/progress.hpp`: iteration-progress display.
@@ -14,11 +14,10 @@ implementation now lives in `src/`; public declarations remain in `include/`.
   the historical Stable-Decomposition algebra names.
 - `include/types.hpp`: the shared matrix/module aliases.
 
-CMake compiles these sources once into `stable_pruning`. Both `pruning` and
-`tests` link that library. The VS Code launch still builds the `pruning` target;
-it follows the source moves automatically. Set algorithm breakpoints in
-`src/pruning.cpp`, not the removed root-level file. No nested library checkout
-was removed or updated.
+CMake compiles the reusable sources into `stable_pruning`. The command-line
+program `lopper` links it through `pruning_cli`; the test executables link it
+directly. The default CLI runs the module-based implementation. `--old` selects
+the original matrix implementation, and `--compare` runs both.
 
 ## General operations now owned by Persistence-Algebra
 
@@ -90,32 +89,32 @@ include identity lifts at every stored projective group, reject inadmissible
 shifts, and retain the module's resolution. Shifting an existing homomorphism
 translates both modules and all supplied lifts without modifying the originals.
 
-Quick pruning now returns `(whole, zero)` immediately when the additional lift
-family is empty; previously its loop could never reach its stopping condition.
-The timer joins its worker on exceptions and wakes immediately on completion;
-it no longer delays every fast operation by a polling interval.
+When the additional lift family is empty, both matrix modes return the pair
+`(M, ker(eta))`, where `eta: M -> M(2*epsilon)` is the canonical shift map.
+The timer joins its worker on exceptions and wakes immediately on completion.
 
 ## Epsilon selection and shift convention
 
-All pruning entry points take epsilon. The CLI now calls get_epsilon by default:
-use --epsilon when supplied, otherwise extract 1% of the maximum coordinate
-extent over row and column degrees, falling back to 0.01 for empty/degenerate
-inputs. The old hardcoded value 1 is removed. Negative, nonfinite and
-non-doublable values are rejected.
+All pruning entry points take epsilon. By default, the CLI uses 1% of each
+bounding-box side across generator and relation degrees. Each coordinate is
+scaled separately. Empty presentations give the zero vector, and a zero-length
+side gives a zero component. `--epsilon-percent P` changes the percentage;
+`--epsilon-vector` supplies one absolute value per parameter, while `--epsilon E`
+uses E in every coordinate. These modes are mutually exclusive. Negative,
+nonfinite and non-doublable values are rejected.
 
-The iteration obtains one shared diagonal shift from pruning_shift(epsilon):
-(2*epsilon, 2*epsilon). The shifted module, additional lifts and every canonical
-image use this same shift. The final result is (I/K)(-epsilon), so the final
-matrix shift is (-epsilon, -epsilon), not (-epsilon/2, -epsilon/2).
+The iteration obtains the componentwise shift `2 * epsilon` from
+`pruning_shift(epsilon)`. The shifted module, additional lifts and every canonical
+image use this same shift. The final result is `(I/K)(-epsilon)`.
 Output filenames and logs identify epsilon; the log also prints the doubled shift.
 General-purpose homomorphism shifting in Persistence-Algebra continues to take
 an actual shift amount and does not double it implicitly.
 
-The old --delta/-delta flags and delta.hpp/get_delta/calculate_delta_from_matrix
-names forward to the epsilon API for compatibility; new code uses epsilon
-names. Historical fixture filenames are unchanged. Existing callers that
-previously supplied the internal shift to pruning must now supply half that
-value to reproduce the former scale.
+The CLI accepts `--delta` as an alias for `--epsilon`.
+`delta.hpp`, `get_delta` and `calculate_delta_from_matrix` remain available for
+source compatibility. The hand-checked fixtures use historical filenames;
+their [README](../test_presentations/tests_with_solutions/README.md) explains the
+corresponding epsilon values.
 
 ## Tests
 
@@ -175,5 +174,5 @@ checks independent grids, canonical maps, epsilon functors, resolutions and
 Hilbert queries. `tests/functional/csc_pruning_boundary_test.cpp` runs with CSC runtime
 performance diagnostics enabled and checks that pruning produces no mutation
 warnings, preserves input storage, and returns pair embeddings with their
-original parent lifetime. The command-line entry points retain their existing
-R2 types.
+original parent lifetime. The CLI defaults to two parameters; configure
+`PRUNING_PARAMETER_COUNT` at build time to use another number of parameters.

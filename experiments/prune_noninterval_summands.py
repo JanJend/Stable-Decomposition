@@ -25,7 +25,7 @@ CLASSIFICATION = "bigraded-minimal-joins-v1"
 FIELDS = ("summand_index", "aida_type", "checked_type", "input_generators", "input_relations",
           "input_sha256", "status", "wall_seconds", "output_generators", "output_relations",
           "file", "sha256", "stdout", "stderr", "error")
-CRC_SUMS = HERE / "data/aida_harvard_crc_20261202T211605Z/full_sums"
+CRC_SUMS = HERE / "data/harvard_decompositions"
 AIDA_FIELDS = ("source_summand", "status", "wall_seconds", "input_sha256", "file", "sha256",
                "summands", "stdout", "stderr", "error")
 COMPONENT_FIELDS = ("index", "source_summand", "component", "aida_type", "checked_type",
@@ -385,7 +385,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("input", type=Path, nargs="?", help="One AIDA .sccsum file of minimal indecomposables over F2")
     parser.add_argument("--colorectal-max-points", type=int, help="Run all colorectal crops in increasing size through N (163840 for all)")
-    parser.add_argument("--decomposition-dir", type=Path, default=CRC_SUMS, help="Colorectal full_sums directory")
+    parser.add_argument("--decomposition-dir", type=Path, default=CRC_SUMS, help="Crop decomposition directory (default: experiments/data/harvard_decompositions)")
     scale = parser.add_mutually_exclusive_group(required=True)
     scale.add_argument("--epsilon", type=float, help="Absolute diagonal epsilon (same value on both axes)")
     scale.add_argument("--epsilon-vector", type=float, nargs=2, metavar=("RADIUS", "CODENSITY"), help="Absolute epsilon on each axis")

@@ -7,7 +7,7 @@ The separate `tests/pruning_solutions_test.cpp` checks the hand-checked solution
 Build and run all tests from the Stable-Decomposition directory:
 
 ```sh
-cmake -S . -B build -DBUILD_TESTING=ON
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
 cmake --build build -j 2
 ctest --test-dir build --output-on-failure
 ```
@@ -49,12 +49,12 @@ race fails the test; the commands do not install race suppressions.
 From the Stable-Decomposition directory:
 
 ```sh
-cmake -S . -B build/vscode-debug -DBUILD_TESTING=ON
-cmake --build build/vscode-debug --target compare_pruning -j 2
-./build/vscode-debug/compare_pruning
-./build/vscode-debug/compare_pruning --epsilon 0.25 toy_example_2.scc
-./build/vscode-debug/compare_pruning --epsilon 0.01 test_presentations/test1.scc test_presentations/test2.scc
-ctest --test-dir build/vscode-debug -R '^compare_pruning_' --output-on-failure
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+cmake --build build --target compare_pruning -j 2
+./build/compare_pruning
+./build/compare_pruning --epsilon 0.25 toy_example_2.scc
+./build/compare_pruning --epsilon 0.01 test_presentations/test1.scc test_presentations/test2.scc
+ctest --test-dir build -R '^compare_pruning_' --output-on-failure
 ```
 
 With no filenames, the program uses `toy_example_1.scc`, `toy_example_2.scc`,

@@ -1,12 +1,12 @@
 # Experiments
 
-This is the execution guide for all retained experiments. Start with
+Start with
 [setup](#build-and-prepare-inputs), then choose the relevant section below.
 Commands are run from the **Stable-Decomposition repository root**.
 
-The retained experiments cover runtime, optimisation, End/quotient sizes, I/K generator growth,
-and pruning individual non-interval summands.
-Their measurement commands are:
+The four paper experiments cover runtime, optimisation, End/quotient sizes and
+I/K generator growth. An additional helper computes the pruning of individual
+non-interval summands. The commands are:
 
 | Script | Purpose | Selection |
 | --- | --- | --- |
@@ -105,7 +105,7 @@ the generated settings, hashes and logs when comparing performance.
 
 | Paper experiment | Reproduction instructions | Main output |
 | --- | --- | --- |
-| Runtime and iteration counts | [Runtime](#runtime): `--paper-immune`; Harvard crops require the [data setup](data/README.md#harvard-crc-atlas) before `--colorectal-max-points` | `results.csv` and runtime/iteration plots |
+| Runtime and iteration counts | [Nested Region 2 samples](#controlled-region-2-series-nested-inputs-and-three-repetitions) using `--production`; [Harvard crops](#harvard-colorectal-runtime) using `--colorectal-max-points` after data preparation | `results.csv` and runtime/iteration plots |
 | Optimisation contributions | [Optimisation comparisons](#optimization-comparisons-and-diagnostics): `benchmark_optimizations.py` | `optimization_step_impact_table.tex`, `step_factors.csv` |
 | End/quotient dimensions | [End/quotient measurements](#endquotient-measurements): select dimensions, pipeline or method comparison | `results.csv`, tables and plots |
 | I/K generator growth | [I/K generator growth](#ik-generator-growth): select the documented models, sizes and percentages, then plot the resulting CSV | `results.csv`, generator traces and `generator_sizes_loglog.*` |
@@ -238,28 +238,37 @@ matching presentations are reused. Check crop selection and KDE with
 
 ## Prune non-interval summands of a colorectal decomposition
 
-The completed colorectal AIDA decompositions are stored in
-`experiments/data/aida_harvard_crc_20261202T211605Z/full_sums/`, named
-`HarvardCRC1_097_CD45_crop_<size>_H1.sccsum`. These contain **every** indecomposable,
-including intervals. Individually exported, independently classified non-interval
-presentations are in
-`experiments/data/presentations/immuno/HarvardCRC1_097_CD45_crop_<size>_H1_non_interval_aida_harvard_crc_20261202T211605Z/`.
-The campaign's `results/*.json` files record timings, hashes and label corrections.
+This helper takes an AIDA decomposition and computes the pruning of each
+non-interval summand. Decomposition files are not included in the repository.
+After preparing the [Harvard inputs](data/README.md#harvard-crc-atlas), create
+one with AIDA, for example:
+
+```sh
+python -B experiments/data/generate_harvard_crops.py --sizes 160
+cmake --build build --target aida --parallel 2
+mkdir -p experiments/data/harvard_decompositions
+./build/aida/aida experiments/data/presentations/immuno/HarvardCRC1_097_CD45_crop_160_H1.scc \
+  -n 12 -o experiments/data/harvard_decompositions/HarvardCRC1_097_CD45_crop_160_H1.sccsum
+python -B experiments/prune_noninterval_summands.py \
+  experiments/data/harvard_decompositions/HarvardCRC1_097_CD45_crop_160_H1.sccsum \
+  --epsilon-percent 1 --threads 12
+```
+
+For a batch, first generate and decompose **every** doubling crop from 20 through
+the desired maximum. Save the files in the same directory with the filenames
+shown above, then pass that directory explicitly:
 
 ```sh
 python -B experiments/prune_noninterval_summands.py \
-  experiments/data/aida_harvard_crc_20261202T211605Z/full_sums/HarvardCRC1_097_CD45_crop_160_H1.sccsum \
+  --colorectal-max-points 163840 \
+  --decomposition-dir experiments/data/harvard_decompositions \
   --epsilon-percent 1 --threads 12
-
-# Increasing crops through 163840, completing both phases within each crop:
-python -B experiments/prune_noninterval_summands.py \
-  --colorectal-max-points 163840 --epsilon-percent 1 --threads 12 \
-  --lopper build/paper-immune-runtime/lopper
 ```
 
 Inputs must be **decomposed** `scc2020sum` files. A single input is accepted as a
 positional argument; the colorectal option selects every doubling crop from 20
-through the supplied maximum, using `--decomposition-dir` or the campaign above.
+through the supplied maximum. `--decomposition-dir` defaults to
+`experiments/data/harvard_decompositions/`.
 Missing crops are rejected. Each input's blocks must be minimal,
 indecomposable, two-parameter presentations over F2; ordinary SCC input, resolutions,
 and malformed blocks are rejected. The script validates the entire file before
@@ -274,10 +283,10 @@ there is no rescaling to an individual summand. As elsewhere, the pruning iterat
 shift is `2*epsilon`. For these colorectal inputs the first axis is spatial radius
 in micrometres; the second is negative normalized log KDE, not a spatial coordinate.
 
-Native AIDA interval flags were inaccurate in this saved campaign (946 corrected
-labels). The script applies the same `bigraded-minimal-joins-v1` criterion used for
-the existing exports and retains both reported and checked types. For a minimal
-indecomposable bigraded F2 presentation, one generator gives an interval. Otherwise
+The script independently checks AIDA's interval labels using the
+`bigraded-minimal-joins-v1` criterion and retains both the reported and checked
+types. For a minimal indecomposable bigraded F2 presentation, one generator gives
+an interval. Otherwise
 the minimal births, sorted by increasing first coordinate, must strictly decrease
 in the second, and every consecutive pair must have a two-entry relation at its
 coordinatewise join. These conditions characterize intervals under the stated
@@ -328,8 +337,9 @@ selected explicitly with `--lopper build/large-dataset-runtime/lopper` for a sin
 file. In colorectal batch mode, crops with at least 20000 points use
 `--large-lopper` (default `build/large-dataset-runtime/lopper`); this executable
 must use streamed/bounded reducers. This shares the runtime benchmark's cutoff.
-Both pruning builds must be prepared before the full sweep, and rebuilt after
-source changes. `--aida` defaults to `build/aida/aida`, built automatically from
+Both pruning builds must be prepared before the full sweep; see the
+[large dataset build instructions](../README.md#large-dataset-build). Rebuild
+after source changes. `--aida` defaults to `build/aida/aida`, built automatically from
 the pinned dependency when missing. AIDA must be enabled in the project build
 (`-DPRUNING_WITH_AIDA=ON`, the default). To rebuild it explicitly, run
 `cmake --build build --target aida --parallel 2`. No sibling checkout or Git
@@ -397,7 +407,10 @@ cloud. The older mixture of small ROIs and hypoxic regions is a separate campaig
 Epsilon percentages scale each input presentation's bounding-box sides, using
 the same convention as the other runtime experiments.
 
-Prepare the full reference and nested modules (already prepared for the local run):
+These are the immune-cell inputs used in the submitted paper. Download the
+[original immune-cell source data](data/README.md#original-immune-cell-regions)
+and build Function-Delaunay first, then prepare the full reference and nested
+modules:
 
 ```sh
 python -B experiments/data/generate_data.py --families immuno --sizes 20 \
@@ -417,22 +430,20 @@ stay in the separate bundles. It does not modify the earlier inputs. This full
 Region 2 module is newly prepared with the same log-KDE protocol as the samples;
 do not substitute the legacy full Region 2 module with its older density setup.
 
-For the local campaign, use the exact frozen low-memory executable from the
-completed earlier Region 2 run (SHA-256
-`24141a7ca12c39c0c011423ee217ebfcb27a86096176f946524612a9ce7ffb47`):
+Run the benchmark with the current source checkout:
 
 ```sh
-caffeinate -i python -u -B experiments/benchmark_runtime.py --production \
+python -u -B experiments/benchmark_runtime.py --production \
   --manifest experiments/data/hypoxic_region2_nested_paper_sizes_seed42/manifest.csv \
   --families immuno --percentages 1 5 10 --threads 12 \
   --large-datasets --repeats 3 --repeat-all --timeout 0 --memory-limit-mb 0 \
-  --lopper experiments/results/immune_region2_21124_lowmem_noguard_eps1_5_10_threads12/lopper \
   --output-dir experiments/results/immune_region2_nested_eps1_5_10_lowmem_threads12_repeats3
 ```
 
-Omit `caffeinate -i` on Linux. That frozen executable is a local archive artifact,
-not part of the review checkout; elsewhere supply a built low-memory executable
-with `--lopper` and retain its hash. Use the same executable for the entire sweep.
+The runner builds `build/large-dataset-runtime/lopper` automatically and uses that
+executable for the entire sweep. Its hash is recorded with the results. This
+reproduces the input and measurement protocol with the current implementation;
+absolute runtimes depend on the machine and software versions.
 There are **33 input/epsilon cases and 99 measurements**, one process at a time,
 with a global budget of 12 workers and no memory guard or process deadline.
 `--repeat-all` takes all three attempts even after a slow or failed attempt;
@@ -448,10 +459,26 @@ with minimum–maximum runtime error bars. Input generation is excluded from the
 timings. Existing single-measurement campaigns are preserved and are not mixed
 into this run.
 
-### Original ROI benchmark and historical extensions
+To recreate the paper's layout from this campaign, including the three-run
+runtime ranges and iteration curves:
 
-To reproduce the paper's immune-cell runtime/maximum-iteration figure with the
-current production implementation and all 12 cores:
+```sh
+python -B experiments/plot_immune_runtime.py --nested-region2
+```
+
+This verifies the frozen worker/input hashes, all three raw observations and
+their profiles for each completed case. It saves
+`runtime_and_max_iterations_eps1_5_10_region2_nested_threads12_repeats3.{png,svg,pdf,json}`
+under `output/figures/`. A case is plotted only after all three runs succeed;
+unfinished cases remain gaps and are identified in the figure note.
+The current runtime archive records the memory **limit**, but does not collect
+actual peak memory usage; `memory_mb=0` means no guard, not zero memory usage.
+
+### Earlier ROI benchmark
+
+`--paper-immune` is the historical name for the earlier eight-ROI experiment.
+It does **not** select the nested Region 2 samples used in the submitted paper.
+To run that earlier benchmark with the current implementation:
 
 ```sh
 python -u -B experiments/benchmark_runtime.py --paper-immune
@@ -460,7 +487,7 @@ python -u -B experiments/benchmark_runtime.py --paper-immune
 This mode builds a fresh compact-column Release `lopper` in
 `build/paper-immune-runtime/` before measuring. On Apple Silicon with Homebrew
 under `/opt/homebrew`, it explicitly targets ARM64, including when the plotting
-Python runs under Rosetta. It pins the exact eight H1 presentations from the old
+Python runs under Rosetta. It pins the exact eight H1 presentations from the earlier
 figure: **20, 41, 80, 160, 320, 640, 1281, 2552 points**, with supplied
 `n = generators + relations` equal to 34, 63, 168, 397, 1246, 2306, 5260, 11678.
 Every input runs at **1%, 5%, 10%** of each generator/relation bounding-box side;
@@ -508,33 +535,10 @@ python -B experiments/plot_immune_runtime.py
 The PNG, SVG and PDF are saved in `output/figures/` with suffix `_threads12`.
 Run the measurements first; the review checkout does not contain their result CSV.
 
-Add the three measured hypoxic inputs (5120 and 10240-point Region 1 subsamples,
-and the full 21124-point Region 2) with:
-
-```sh
-python -B experiments/plot_immune_runtime.py --extend-hypoxic
-```
-
-The extended figure has suffix `_threads12_to21124`. It checks input hashes,
-worker versions and completed profile values, preserves gaps for failed runs,
-and notes incomplete results rather than treating process elapsed time as a
-completed pruning runtime. Input source identities are noted below the graph.
-This command uses the three existing extension archives and requires their
-worker identities to match the base run. It does not automatically include a
-new low-memory rerun made with a different executable.
-
-To include the completed low-memory Region 2 rerun at all three percentages:
-
-```sh
-python -B experiments/plot_immune_runtime.py --extend-hypoxic --region2-low-memory
-```
-
-This saves `runtime_and_max_iterations_eps1_5_10_threads12_to21124_lowmem.{png,svg,pdf}`
-in `output/figures/`, alongside JSON source hashes and worker identities. The
-21,124-point tick and figure note explicitly mark the build change; all earlier
-measurements retain the original cached worker. The script checks the new
-worker's hash and low-memory configuration and requires its three cases to have
-completed. The earlier figure with the failed 10% attempt is preserved.
+The plotter's `--extend-hypoxic`, `--region2-low-memory` and
+`--uniform-low-memory` options combine historical result archives. Those archives
+are not shipped, so these options are not part of the reviewer walkthrough.
+For the nested Region 2 experiment, use the plots generated by its benchmark run.
 
 `--production` applies the same measurement settings to explicitly selected
 datasets and epsilon percentages. For the prepared 5120-point Region 1 subsample,
@@ -594,50 +598,7 @@ This command builds the current Release sources; do not substitute the old paper
 one measurement per epsilon with no time limit, in a separate archive. Append
 `--dry-run` to build and validate without starting these measurements.
 
-### Uniform low-memory rerun of the earlier immune inputs
-
-For the local campaign, `data/immune_paper_to10240_lowmem_rerun/manifest.csv`
-selects the exact frozen inputs from the eight original paper measurements and
-the 5120/10240-point Region 1 measurements. Its `selection.json` records their
-archive origins, input hashes and the required executable hash. This prepared
-bundle depends on the local historical archives; it is not part of the review
-checkout.
-
-Use the **frozen executable from the completed Region 2 low-memory run**, rather
-than rebuilding current sources. Its SHA-256 is
-`24141a7ca12c39c0c011423ee217ebfcb27a86096176f946524612a9ce7ffb47`.
-Run from the repository root (omit `caffeinate -i` on Linux):
-
-```sh
-caffeinate -i python -u -B experiments/benchmark_runtime.py --production \
-  --manifest experiments/data/immune_paper_to10240_lowmem_rerun/manifest.csv \
-  --families immuno --percentages 1 5 10 --threads 12 \
-  --large-datasets --repeats 1 --timeout 0 --memory-limit-mb 0 \
-  --lopper experiments/results/immune_region2_21124_lowmem_noguard_eps1_5_10_threads12/lopper \
-  --output-dir experiments/results/immune_paper_to10240_lowmem_noguard_eps1_5_10_threads12
-```
-
-This measures 20, 41, 80, 160, 320, 640, 1281, 2552, 5120 and 10240 points:
-**30 measurements**, one case at a time, with 12 workers, no memory guard and
-no time limit. `--large-datasets` explicitly keeps the low-memory policy for
-the smaller inputs too. The resource settings and executable match the completed
-21124-point run, whose three observations can be reused for a uniform figure.
-Existing measurements are preserved in their original directories. The command
-resumes matching results; append `--dry-run` to validate without measuring.
-
-After the rerun completes, combine its 30 measurements with the three completed
-Region 2 measurements and regenerate the full paper-style figure:
-
-```sh
-python -B experiments/plot_immune_runtime.py --uniform-low-memory
-```
-
-The plotter requires all 33 cases to have completed with the same executable
-hash, 12 workers, streamed/bounded reducers and matching resource settings. It
-also checks plotted runtimes and iteration counts against the worker profiles.
-Outputs are PNG, SVG, PDF and provenance JSON in `output/figures/`, named
-`runtime_and_max_iterations_eps1_5_10_threads12_to21124_uniform_lowmem.*`.
-Earlier figures are preserved.
+### Harvard colorectal runtime
 
 For the second runtime benchmark, select the prepared Harvard colorectal CD45+
 `H_1` crops up to an inclusive point-count limit:
@@ -854,7 +815,8 @@ Factors use equal-weight means of seed medians; missing or failed seeds never
 silently disappear from an average. Existing percentage reports are also retained.
 
 Use the [current explanation](../explanations/benchmark_optimizations.pdf) for names,
-defaults and mathematical details. The review snapshot has no Git history or local historical result archives.
+defaults and mathematical details. Running these experiments does not require
+Git history or local historical result archives.
 
 ### Single-input optimization comparison
 

@@ -7,15 +7,22 @@ Run these commands from the repository root:
 | `generate_data.py` | Synthetic point clouds, immune-cell inputs, and Function-Delaunay presentations |
 | `generate_harvard_crops.py` | Nested Harvard CRC1_097 CD45+ crops and minimal H1 presentations |
 | `generate_hypoxic_subsamples.py` | Nested hypoxic Region 1 samples and Hilbert-function comparisons |
+| `generate_graphs.py` | Connected-graph inputs for I/K growth; called by the benchmark |
 | `plot_pointsets.py` | Input-cloud and Hilbert-function galleries |
 
+For a small point-cloud example that does not require Function-Delaunay:
+
 ```sh
-python experiments/data/generate_data.py
-python experiments/data/plot_pointsets.py
+python experiments/data/generate_data.py --families torus_gauss --sizes 20 --seeds 42 \
+  --pointsets-only --output-dir experiments/data/example
+python experiments/data/plot_pointsets.py --pointsets-only --data-dir experiments/data/example
 ```
 
-Each script accepts `--help`. Generation requires NumPy and a built
-`../function_delaunay/build/main`; large-cloud KDE also uses scikit-learn.
+Each script accepts `--help`. The default generation sweep includes sizes up to
+163840 points; select `--families`, `--sizes` and `--seeds` for a smaller run.
+Generation requires NumPy; large-cloud KDE also uses scikit-learn.
+Omit `--pointsets-only` to compute presentations, which requires a built
+`../function_delaunay/build/main`.
 Plotting requires Matplotlib, and Hilbert plots use `build/experiment_hilbert`.
 Harvard crops additionally require the source archive described in the
 [experiment instructions](../README.md#harvard-colorectal-cancer-immune-cell-crops).

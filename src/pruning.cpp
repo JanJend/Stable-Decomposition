@@ -24,8 +24,6 @@ namespace stable_decomposition {
 
 using namespace graded_linalg;
 
-// J: I am modularising the pruning function a bit for readability:
-
 graded_linalg::r2degree pruning_shift(double epsilon) {
     return pruning_shift(Epsilon{epsilon, epsilon});
 }
@@ -89,28 +87,26 @@ std::pair<Mat, Mat> pruning_pair(Mat &M, const Epsilon& epsilon, const bool quic
     Mat canI;
     if(!quick){
       canI = I_new;                               // generators of can(Iᵢ) ⊆ M(2ε)
-                                                    //TODO F: Is it generators of can(I) \subseteq M or I \subseteq M(2ε)?
+      // Keep source degrees; the ambient row degrees are shifted to M(2 epsilon).
       canI.shift_generators(shift);
       canI = graded_linalg::reduce_submodule(shifted_module, canI);
     }
-    //for (size_t idx = 0; const auto &f : B) {
     for (size_t counter = 0; counter < B.size(); counter++) {
       print_progress(iteration_I, ++idx, B.size());
       Mat& f = B[B_indices[counter]];
       Mat foI = f * I_new;                          // generators of f(Iᵢ) ⊆ M(2ε)
       if(quick){
         canI = I_new;                               // generators of can(Iᵢ) ⊆ M(2ε)
-                                                      //TODO F: Is it generators of can(I) \subseteq M or I \subseteq M(2ε)?
+        // Keep source degrees; the ambient row degrees are shifted to M(2 epsilon).
         canI.shift_generators(shift);
         canI = graded_linalg::reduce_submodule(shifted_module, canI);
       }
       Mat inv = foI.inverse_image(shifted_module, canI); // generators of f⁻¹(can(Iᵢ)) ⊆ I
       Mat I_newxinv = I_new * inv;
       I_new = graded_linalg::reduce_submodule(M, I_newxinv);     // generators of f⁻¹(can(Iᵢ)) ⊆ M
-                                                    // H: without reduce_submodule, this gets suuuper slow
-                                                    //TODO F: How can that be, shouldn't inverse image reduce?
+      // The preimage kernel and its image in M may have redundant generators.
       // Break if we have gone one full run through all f without any change.
-      // Check 5 times per run through B (5 is completely arbitrary)
+      // Quick mode checks for stagnation periodically within the pass.
       if(quick && (B.size() - 1 - counter) % one_fifth == 0){
         if(!Submodule(parent, I_new).contains(Submodule(parent, last_changed_I_new))){
           last_changed_I_new = I_new;
@@ -137,16 +133,6 @@ std::pair<Mat, Mat> pruning_pair(Mat &M, const Epsilon& epsilon, const bool quic
     if(Submodule(parent, I_new).contains(Submodule(parent, I))){
       break;
     }
-    /* H: Could add the following check
-    if (Submodule(parent, I_new).is_zero()){
-      Mat zro = graded_linalg::zero_submodule(M);
-      return {zro, zro};
-    }*/
-    //if (graded_linalg::present_same_submodule(M, I_new, I))        // run until stationary
-                                                    // H: I_new should automatically be a submod of I, so it
-                                                    // should be enough to call contains once
-                                                    // instead of twice, like it is in present_same_submodule
-    //  break;
     I = I_new;
     iteration_I++;
   }
@@ -165,8 +151,7 @@ std::pair<Mat, Mat> pruning_pair(Mat &M, const Epsilon& epsilon, const bool quic
   for (;;) {
     size_t idx = 0;
     assert(K.row_degrees == M.row_degrees);
-    //TODO F: I changed the implementation slightly, because it was taking not sh⁻¹(f(Kᵢ), 2ε), but sh⁻¹(f([summation so far]), 2ε)
-    //        I don't think that this has implications on correctness, but better reflects what we write I think.
+    // Ordinary passes use the fixed K; quick mode uses the accumulated K_new.
     if(!quick){
       Mat K_new = graded_linalg::zero_submodule(M);                  // Kᵢ₊₁ = ∑_f sh⁻¹(f(Kᵢ), 2ε)
     }
@@ -182,13 +167,12 @@ std::pair<Mat, Mat> pruning_pair(Mat &M, const Epsilon& epsilon, const bool quic
       canI = I;                                    // generators of can(I) ⊆ M(2ε)
       canI.shift_generators(shift);
       S = canI.inverse_image(shifted_module, S);          // generators of sh⁻¹(f(Kᵢ), 2ε) ⊆ I
-                                          // H: I'd like to use inverse_image_copy to avoid redefining
-                                          // canI every loop, but iic doesn't compile.
+      // inverse_image mutates its receiver, so canI is rebuilt for each map.
       S = I * S;                                    // generators of sh⁻¹(f(Kᵢ), 2ε) ⊆ M
-      K_new.append_matrix(S);                       // K_{i+1} \coloneqq K_{}
+      K_new.append_matrix(S);                       // Accumulate the preimage generators.
       K_new = graded_linalg::reduce_submodule(M, K_new);
       // Break if we have gone one full run through all f without any change.
-      // Check 5 times per run through B (5 is completely arbitrary)
+      // Quick mode checks for stagnation periodically within the pass.
       if(quick && (B.size() - 1 - counter) % one_fifth == 0){
         if(!Submodule(parent, last_changed_K_new).contains(Submodule(parent, K_new))){
           last_changed_K_new = K_new;
@@ -213,7 +197,6 @@ std::pair<Mat, Mat> pruning_pair(Mat &M, const Epsilon& epsilon, const bool quic
       continue;
     }
     if(Submodule(parent, K).contains(Submodule(parent, K_new)))
-    //if (graded_linalg::present_same_submodule(M, K_new, K))
       break;
     std::swap(K, K_new);
     iteration_K++;
@@ -224,8 +207,6 @@ std::pair<Mat, Mat> pruning_pair(Mat &M, const Epsilon& epsilon, const bool quic
 
 Mat pruning(Mat &M, const Epsilon& epsilon, bool quick) {
   auto [I, K] = pruning_pair(M, epsilon, quick);         // generators for I ⊆ M and K ⊆ M
-  //Mat K_module = K.presentation_of_submodule(M);
-  //return K_module;
   M.append_matrix(K);                           // presentation for M / K
   Mat Pru_M = I.presentation_of_submodule(M);   // presentation for I / K
   Pru_M.sort_compatibly();

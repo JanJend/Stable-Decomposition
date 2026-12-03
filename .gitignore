@@ -4,6 +4,10 @@ build/
 .cmake
 .vscode
 .cache
+# Local agent instructions.
+AGENTS.md
+agents.md
+/to-do.txt
 /explanations/*
 !/explanations/benchmark_optimizations.pdf
 !/explanations/benchmark_optimizations.tex

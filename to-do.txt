@@ -1,5 +1,0 @@
-This will keep track of what needs to be done
-
-Tasks:
-- Write Handbook for library (Jan). Done, but result is not great.
-- Tests and experiments
